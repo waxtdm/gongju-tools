@@ -1,0 +1,667 @@
+// 多功能工具 — 主窗体
+// 三个标签页：Excel比对（Python V5 的 C# 重写版）、图片分切、图片合并。
+// 图片两页的代码在 ImagePages.cs 里，从 ImageTool.cs 原样复用。
+// 编译：Windows 上双击 build.bat（调用 csc.exe）；NPOI 的 dll 以内嵌资源打进 EXE，
+// 运行时通过 AssemblyResolve 从自身资源里加载，所以最终只有一个 EXE，双击就能用。
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Reflection;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace MultiTool
+{
+static class Program
+{
+[STAThread]
+static void Main()
+{
+// NPOI 的 dll 内嵌在 EXE 资源里：缺哪个就从自身资源里解出来加载
+AppDomain.CurrentDomain.AssemblyResolve += ResolveEmbeddedAssembly;
+Application.EnableVisualStyles();
+Application.SetCompatibleTextRenderingDefault(false);
+Application.Run(new MainForm());
+}
+
+private static Assembly ResolveEmbeddedAssembly(object sender, ResolveEventArgs args)
+{
+int comma = args.Name.IndexOf(',');
+string want = (comma >= 0 ? args.Name.Substring(0, comma) : args.Name) + ".dll";
+string[] embedded = new string[]
+{
+"NPOI.dll", "NPOI.OOXML.dll", "NPOI.OpenXml4Net.dll",
+"NPOI.OpenXmlFormats.dll", "ICSharpCode.SharpZipLib.dll",
+"BouncyCastle.Crypto.dll"
+};
+foreach (string res in embedded)
+{
+if (string.Equals(res, want, StringComparison.OrdinalIgnoreCase))
+{
+using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream(res))
+{
+if (s == null)
+return null;
+byte[] data = new byte[s.Length];
+s.Read(data, 0, data.Length);
+return Assembly.Load(data);
+}
+}
+}
+return null;
+}
+}
+
+public class MainForm: Form
+{
+// ---------- Excel 页控件 ----------
+private RadioButton rbSingle;
+private RadioButton rbFolder;
+private TextBox txtPath;
+private ComboBox cbSheet1;
+private ComboBox cbSheet2;
+private Panel pairsPanel;
+private List<PairRow> pairRows = new List<PairRow>();
+private TextBox txtTolValue;
+private ComboBox cbTolUnit;
+private Button btnRun;
+private ProgressBar bar;
+private TextBox txtLog;
+private string structurePath = ""; // 用哪个文件来读工作表/表头（批量时=文件夹里的第一个文件）
+private List<string> headers1 = new List<string>();
+private List<string> headers2 = new List<string>();
+private Dictionary<string, int> colMap1 = new Dictionary<string, int>();
+private Dictionary<string, int> colMap2 = new Dictionary<string, int>();
+
+private class PairRow
+{
+public Panel Frame;
+public Label Title;
+public ComboBox Cb1;
+public ComboBox Cb2;
+public string V1 { get { return Cb1.Text;}}
+public string V2 { get { return Cb2.Text;}}
+}
+
+public MainForm()
+{
+Text = "多功能工具";
+ClientSize = new Size(880, 700);
+FormBorderStyle = FormBorderStyle.FixedSingle;
+MaximizeBox = false;
+StartPosition = FormStartPosition.CenterScreen;
+
+TabControl tabs = new TabControl();
+tabs.Dock = DockStyle.Fill;
+Controls.Add(tabs);
+
+TabPage pgExcel = new TabPage("Excel比对");
+TabPage pgSplit = new TabPage("图片分切");
+TabPage pgMerge = new TabPage("图片合并");
+tabs.TabPages.Add(pgExcel);
+tabs.TabPages.Add(pgSplit);
+tabs.TabPages.Add(pgMerge);
+
+BuildExcelPage(pgExcel);
+ImageToolPages img = new ImageToolPages();
+img.BuildSplitPage(pgSplit);
+img.BuildMergePage(pgMerge);
+
+AddPair();
+AddPair();
+}
+
+// ============================================================
+// Excel 比对页（界面与 Python app.py 对应）
+// ============================================================
+private void BuildExcelPage(TabPage page)
+{
+int y = 0;
+SectionLabel(page, "1）选择要处理的文件或文件夹", y); y += 26;
+
+rbSingle = new RadioButton();
+rbSingle.Text = "单个文件";
+rbSingle.Location = new Point(16, y);
+rbSingle.Size = new Size(90, 22);
+rbSingle.Checked = true;
+rbSingle.CheckedChanged += ModeChanged;
+page.Controls.Add(rbSingle);
+
+rbFolder = new RadioButton();
+rbFolder.Text = "文件夹批量（文件夹里每个 Excel 都处理，配置只设一次）";
+rbFolder.Location = new Point(116, y);
+rbFolder.Size = new Size(420, 22);
+rbFolder.CheckedChanged += ModeChanged;
+page.Controls.Add(rbFolder);
+y += 30;
+
+txtPath = new TextBox();
+txtPath.Location = new Point(16, y);
+txtPath.Size = new Size(690, 24);
+txtPath.ReadOnly = true;
+page.Controls.Add(txtPath);
+
+Button btnBrowse = new Button();
+btnBrowse.Text = "浏览…";
+btnBrowse.Location = new Point(716, y - 1);
+btnBrowse.Size = new Size(110, 26);
+btnBrowse.Click += BtnBrowse_Click;
+page.Controls.Add(btnBrowse);
+y += 36;
+
+SectionLabel(page, "2）选择工作表（批量时按文件夹里第一个文件的结构来选，其余文件需结构一致）", y); y += 26;
+
+Label l1 = new Label();
+l1.Text = "表1（主表，数据加在它后面）：";
+l1.Location = new Point(16, y);
+l1.Size = new Size(200, 20);
+page.Controls.Add(l1);
+cbSheet1 = new ComboBox();
+cbSheet1.DropDownStyle = ComboBoxStyle.DropDownList;
+cbSheet1.Location = new Point(220, y - 2);
+cbSheet1.Size = new Size(240, 24);
+cbSheet1.SelectedIndexChanged += SheetChanged;
+page.Controls.Add(cbSheet1);
+y += 30;
+
+Label l2 = new Label();
+l2.Text = "表2（被匹配表）：";
+l2.Location = new Point(16, y);
+l2.Size = new Size(200, 20);
+page.Controls.Add(l2);
+cbSheet2 = new ComboBox();
+cbSheet2.DropDownStyle = ComboBoxStyle.DropDownList;
+cbSheet2.Location = new Point(220, y - 2);
+cbSheet2.Size = new Size(240, 24);
+cbSheet2.SelectedIndexChanged += SheetChanged;
+page.Controls.Add(cbSheet2);
+y += 36;
+
+SectionLabel(page, "3）组合对比列：每行一对（表1一列 ↔ 表2一列），几列组合自己定", y); y += 26;
+
+pairsPanel = new Panel();
+pairsPanel.Location = new Point(16, y);
+pairsPanel.Size = new Size(830, 120);
+pairsPanel.AutoScroll = true;
+page.Controls.Add(pairsPanel);
+y += 128;
+
+Button btnAddPair = new Button();
+btnAddPair.Text = "＋ 增加一对对比列";
+btnAddPair.Location = new Point(16, y);
+btnAddPair.Size = new Size(150, 28);
+btnAddPair.Click += delegate(object s, EventArgs e) { AddPair();};
+page.Controls.Add(btnAddPair);
+
+Label lbNote = new Label();
+lbNote.Text = "文本列精准相等、日期时间列只取年月日，两样都对上才算关联成功";
+lbNote.ForeColor = Color.Gray;
+lbNote.Location = new Point(180, y + 5);
+lbNote.Size = new Size(560, 20);
+page.Controls.Add(lbNote);
+y += 40;
+
+SectionLabel(page, "4）判断容差（不参与关联，只用于判断结果列）", y); y += 26;
+
+txtTolValue = new TextBox();
+txtTolValue.Text = "10";
+txtTolValue.Location = new Point(16, y);
+txtTolValue.Size = new Size(80, 24);
+page.Controls.Add(txtTolValue);
+
+cbTolUnit = new ComboBox();
+cbTolUnit.DropDownStyle = ComboBoxStyle.DropDownList;
+cbTolUnit.Items.AddRange(new object[] { "秒", "分钟", "小时", "天"});
+cbTolUnit.SelectedIndex = 0;
+cbTolUnit.Location = new Point(104, y - 1);
+cbTolUnit.Size = new Size(70, 24);
+page.Controls.Add(cbTolUnit);
+
+Label lbRule = new Label();
+lbRule.Text = "判断规则：表2时间 <= 表1时间+容差 为，晚于它为；数值可带小数";
+lbRule.Location = new Point(186, y + 4);
+lbRule.Size = new Size(640, 20);
+page.Controls.Add(lbRule);
+y += 40;
+
+btnRun = new Button();
+btnRun.Text = "开始比对";
+btnRun.Location = new Point(16, y);
+btnRun.Size = new Size(140, 34);
+btnRun.Click += BtnRun_Click;
+page.Controls.Add(btnRun);
+y += 44;
+
+bar = new ProgressBar();
+bar.Location = new Point(16, y);
+bar.Size = new Size(830, 20);
+page.Controls.Add(bar);
+y += 30;
+
+txtLog = new TextBox();
+txtLog.Location = new Point(16, y);
+txtLog.Size = new Size(830, 110);
+txtLog.Multiline = true;
+txtLog.ReadOnly = true;
+txtLog.ScrollBars = ScrollBars.Vertical;
+page.Controls.Add(txtLog);
+}
+
+private Label SectionLabel(TabPage page, string text, int y)
+{
+Label lb = new Label();
+lb.Text = text;
+lb.Font = new Font(lb.Font, FontStyle.Bold);
+lb.Location = new Point(16, y);
+lb.Size = new Size(830, 20);
+page.Controls.Add(lb);
+return lb;
+}
+
+// ---------- 对比列对增删 ----------
+private void AddPair()
+{
+Panel frame = new Panel();
+frame.Size = new Size(810, 30);
+frame.Location = new Point(0, pairRows.Count * 32);
+Label title = new Label();
+title.Text = "第" + (pairRows.Count + 1) + "对： 表1列";
+title.Location = new Point(0, 5);
+title.Size = new Size(110, 20);
+frame.Controls.Add(title);
+ComboBox cb1 = new ComboBox();
+cb1.DropDownStyle = ComboBoxStyle.DropDownList;
+cb1.Location = new Point(112, 2);
+cb1.Size = new Size(280, 24);
+cb1.Items.AddRange(headers1.ToArray());
+frame.Controls.Add(cb1);
+Label mid = new Label();
+mid.Text = "↔ 表2列";
+mid.Location = new Point(400, 5);
+mid.Size = new Size(60, 20);
+frame.Controls.Add(mid);
+ComboBox cb2 = new ComboBox();
+cb2.DropDownStyle = ComboBoxStyle.DropDownList;
+cb2.Location = new Point(464, 2);
+cb2.Size = new Size(280, 24);
+cb2.Items.AddRange(headers2.ToArray());
+frame.Controls.Add(cb2);
+Button btnDel = new Button();
+btnDel.Text = "删除";
+btnDel.Location = new Point(750, 1);
+btnDel.Size = new Size(56, 24);
+frame.Controls.Add(btnDel);
+PairRow row = new PairRow();
+row.Frame = frame;
+row.Title = title;
+row.Cb1 = cb1;
+row.Cb2 = cb2;
+btnDel.Click += delegate(object s, EventArgs e) { RemovePair(row);};
+pairsPanel.Controls.Add(frame);
+pairRows.Add(row);
+RenumberPairs();
+if (headers1.Count > 0 && cb1.Items.Count > 0)
+cb1.SelectedIndex = Math.Min(pairRows.Count - 1, cb1.Items.Count - 1);
+if (headers2.Count > 0 && cb2.Items.Count > 0)
+cb2.SelectedIndex = Math.Min(pairRows.Count - 1, cb2.Items.Count - 1);
+}
+
+private void RemovePair(PairRow row)
+{
+if (pairRows.Count <= 1)
+{
+MessageBox.Show("至少保留 1 对对比列", "提示");
+return;
+}
+pairsPanel.Controls.Remove(row.Frame);
+pairRows.Remove(row);
+for (int i = 0; i < pairRows.Count; i++)
+pairRows[i].Frame.Location = new Point(0, i * 32);
+RenumberPairs();
+}
+
+private void RenumberPairs()
+{
+for (int i = 0; i < pairRows.Count; i++)
+pairRows[i].Title.Text = "第" + (i + 1) + "对： 表1列";
+}
+
+// ---------- 选择文件/文件夹 ----------
+private void ModeChanged(object sender, EventArgs e)
+{
+txtPath.Text = "";
+structurePath = "";
+cbSheet1.Items.Clear();
+cbSheet2.Items.Clear();
+}
+
+private void BtnBrowse_Click(object sender, EventArgs e)
+{
+if (rbFolder.Checked)
+{
+FolderBrowserDialog dlg = new FolderBrowserDialog();
+dlg.Description = "选择要批量处理的文件夹";
+if (dlg.ShowDialog()!= DialogResult.OK)
+return;
+List<string> files = ExcelMatcher.ListBatchFiles(dlg.SelectedPath);
+if (files.Count == 0)
+{
+MessageBox.Show("这个文件夹里没有待处理的 Excel 文件（.xlsx/.xlsm/.xls）", "提示");
+return;
+}
+txtPath.Text = dlg.SelectedPath;
+structurePath = files[0];
+Log("批量模式：共 " + files.Count + " 个文件待处理，结构按第一个文件 [" +
+Path.GetFileName(files[0]) + "] 来选");
+LoadSheets(structurePath);
+}
+else
+{
+OpenFileDialog dlg = new OpenFileDialog();
+dlg.Title = "选择 Excel 文件";
+dlg.Filter = "Excel 文件|*.xlsx;*.xlsm;*.xls|所有文件|*.*";
+if (dlg.ShowDialog()!= DialogResult.OK)
+return;
+txtPath.Text = dlg.FileName;
+structurePath = dlg.FileName;
+LoadSheets(dlg.FileName);
+}
+}
+
+private void LoadSheets(string path)
+{
+List<string> names;
+try
+{
+names = ExcelMatcher.ReadSheetNames(path);
+}
+catch (Exception ex)
+{
+MessageBox.Show("无法读取该文件：\n" + ex.Message, "打开失败",
+MessageBoxButtons.OK, MessageBoxIcon.Error);
+return;
+}
+cbSheet1.Items.Clear();
+cbSheet2.Items.Clear();
+foreach (string n in names)
+{
+cbSheet1.Items.Add(n);
+cbSheet2.Items.Add(n);
+}
+if (names.Count >= 2)
+{
+cbSheet1.SelectedIndex = 0;
+cbSheet2.SelectedIndex = 1;
+}
+else if (names.Count == 1)
+{
+cbSheet1.SelectedIndex = 0;
+}
+Log("已加载：" + Path.GetFileName(path) + "，工作表：[" + string.Join(", ", names.ToArray()) + "]");
+RefreshColumns();
+}
+
+private void SheetChanged(object sender, EventArgs e)
+{
+RefreshColumns();
+}
+
+private string[] HeadersOf(string sheet, bool isS1)
+{
+List<object> vals = ExcelMatcher.ReadHeaders(structurePath, sheet, 1);
+List<string> disp = new List<string>();
+for (int i = 0; i < vals.Count; i++)
+{
+string col = ColumnLetter(i + 1);
+string v = (vals[i] == null)? "(无表头)": vals[i].ToString();
+disp.Add(col + " - " + v);
+}
+return disp.ToArray();
+}
+
+private static string ColumnLetter(int col)
+{
+string s = "";
+while (col > 0)
+{
+col--;
+s = (char)('A' + col % 26) + s;
+col /= 26;
+}
+return s;
+}
+
+private void RefreshColumns()
+{
+if (structurePath == "" || cbSheet1.Text == "" || cbSheet2.Text == "")
+return;
+List<string> h1;
+List<string> h2;
+try
+{
+h1 = new List<string>(HeadersOf(cbSheet1.Text, true));
+h2 = new List<string>(HeadersOf(cbSheet2.Text, false));
+}
+catch (Exception ex)
+{
+Log("读取表头失败：" + ex.Message);
+return;
+}
+headers1 = h1;
+headers2 = h2;
+colMap1.Clear();
+colMap2.Clear();
+for (int i = 0; i < h1.Count; i++)
+colMap1[h1[i]] = i + 1;
+for (int i = 0; i < h2.Count; i++)
+colMap2[h2[i]] = i + 1;
+for (int i = 0; i < pairRows.Count; i++)
+{
+PairRow row = pairRows[i];
+string keep1 = row.Cb1.Text;
+string keep2 = row.Cb2.Text;
+row.Cb1.Items.Clear();
+row.Cb1.Items.AddRange(h1.ToArray());
+row.Cb2.Items.Clear();
+row.Cb2.Items.AddRange(h2.ToArray());
+if (keep1!= "" && h1.Contains(keep1))
+row.Cb1.Text = keep1;
+else if (h1.Count > 0)
+row.Cb1.SelectedIndex = Math.Min(i, h1.Count - 1);
+if (keep2!= "" && h2.Contains(keep2))
+row.Cb2.Text = keep2;
+else if (h2.Count > 0)
+row.Cb2.SelectedIndex = Math.Min(i, h2.Count - 1);
+}
+}
+
+private void Log(string msg)
+{
+if (txtLog.InvokeRequired)
+{
+BeginInvoke(new Action<string>(Log), msg);
+return;
+}
+txtLog.AppendText(msg + "\r\n");
+}
+
+private void SetProgress(int done, int total)
+{
+if (bar.InvokeRequired)
+{
+BeginInvoke(new Action<int, int>(SetProgress), done, total);
+return;
+}
+bar.Maximum = Math.Max(total, 1);
+bar.Value = Math.Min(done, bar.Maximum);
+}
+
+// ---------- 运行 ----------
+private MatchConfig MakeCfg()
+{
+double tv;
+if (!double.TryParse(txtTolValue.Text.Trim(),
+System.Globalization.NumberStyles.Float,
+System.Globalization.CultureInfo.InvariantCulture, out tv))
+{
+if (!double.TryParse(txtTolValue.Text.Trim(), out tv) || tv < 0)
+{
+MessageBox.Show("判断容差请填一个不小于 0 的数字（可带小数，如 1.5）", "提示");
+return null;
+}
+}
+if (tv < 0)
+{
+MessageBox.Show("判断容差请填一个不小于 0 的数字（可带小数，如 1.5）", "提示");
+return null;
+}
+try
+{
+MatchConfig cfg = new MatchConfig();
+cfg.Sheet1 = cbSheet1.Text;
+cfg.Sheet2 = cbSheet2.Text;
+cfg.TimeValue = tv;
+cfg.TimeUnit = cbTolUnit.Text;
+foreach (PairRow row in pairRows)
+{
+int a = colMap1[row.V1];
+int b = colMap2[row.V2];
+cfg.KeyPairs.Add(new int[] { a, b});
+}
+cfg.Validate();
+return cfg;
+}
+catch
+{
+MessageBox.Show("请把两个工作表和每一对对比列都选好", "提示");
+return null;
+}
+}
+
+private void BtnRun_Click(object sender, EventArgs e)
+{
+string target = txtPath.Text.Trim();
+if (target == "")
+{
+MessageBox.Show("请先选择文件或文件夹", "提示");
+return;
+}
+MatchConfig cfg = MakeCfg();
+if (cfg == null)
+return;
+btnRun.Enabled = false;
+bar.Value = 0;
+if (rbFolder.Checked)
+RunBatch(target, cfg);
+else
+RunSingle(target, cfg);
+}
+
+private void RunSingle(string path, MatchConfig cfg)
+{
+string outPath = ExcelMatcher.OutputPathFor(path, null);
+Log("开始比对…");
+Thread th = new Thread(delegate()
+{
+try
+{
+MatchResult res = ExcelMatcher.RunMatch(path, outPath, cfg,
+delegate(string m) { Log(m);},
+delegate(int done, int total) { SetProgress(done, total);});
+string msg = "比对完成！用时 " + ExcelMatcher.HumanizeDuration(res.ElapsedSeconds) +
+"\n\n表1共 " + res.TotalS1 + " 行（行数不变）\n" +
+"匹配上 " + res.MatchedRows + " 行\n" +
+"容差判断：正常 " + res.NormalRows + " / 违规 " + res.ViolationRows + "\n" +
+"无容差判断：正常 " + res.RawNormalRows + " / 违规 " + res.RawViolationRows + "\n" +
+"没匹配上 " + res.UnmatchedRows + " 行（后面留空）\n\n结果文件：\n" + outPath;
+BeginInvoke(new Action(delegate()
+{
+MessageBox.Show(msg, "完成");
+}));
+}
+catch (Exception ex)
+{
+Log(ex.ToString());
+BeginInvoke(new Action(delegate()
+{
+MessageBox.Show("比对失败，详情见下方日志", "出错",
+MessageBoxButtons.OK, MessageBoxIcon.Error);
+}));
+}
+finally
+{
+BeginInvoke(new Action(delegate() { btnRun.Enabled = true;}));
+}
+});
+th.IsBackground = true;
+th.Start();
+}
+
+private void RunBatch(string folder, MatchConfig cfg)
+{
+Log("开始批量处理…");
+Thread th = new Thread(delegate()
+{
+try
+{
+List<BatchRecord> records = new List<BatchRecord>();
+string outDir = ExcelMatcher.RunBatchWithRecords(folder, cfg,
+delegate(string m) { Log(m);},
+delegate(int i, int total) { SetProgress(i, total);},
+records);
+int okN = 0;
+int totM = 0;
+int totN = 0;
+int totV = 0;
+double totT = 0;
+List<string> badNames = new List<string>();
+foreach (BatchRecord r in records)
+{
+totT += r.Elapsed;
+if (r.Ok)
+{
+okN++;
+totM += r.Result.MatchedRows;
+totN += r.Result.NormalRows;
+totV += r.Result.ViolationRows;
+}
+else
+{
+badNames.Add(r.File);
+}
+}
+string msg = "批量处理完成！总用时 " + ExcelMatcher.HumanizeDuration(totT) +
+"（每个文件的用时见下方日志）\n\n" +
+"共 " + records.Count + " 个文件：成功 " + okN + " 个，失败 " +
+(records.Count - okN) + " 个\n" +
+"成功文件合计匹配 " + totM + " 行（容差判断 正常 " + totN +
+" / 违规 " + totV + "）\n\n结果文件夹：\n" + outDir;
+if (badNames.Count > 0)
+msg += "\n\n失败文件（详情见下方日志）：" + string.Join("、", badNames.ToArray());
+BeginInvoke(new Action(delegate()
+{
+MessageBox.Show(msg, "批量完成");
+}));
+}
+catch (Exception ex)
+{
+Log(ex.ToString());
+BeginInvoke(new Action(delegate()
+{
+MessageBox.Show("批量处理失败，详情见下方日志", "出错",
+MessageBoxButtons.OK, MessageBoxIcon.Error);
+}));
+}
+finally
+{
+BeginInvoke(new Action(delegate() { btnRun.Enabled = true;}));
+}
+});
+th.IsBackground = true;
+th.Start();
+}
+}
+}
