@@ -273,10 +273,16 @@ def run_match(input_path: str, output_path: str, cfg: MatchConfig,
     s2_pos = {r: i for i, r in enumerate(s2_rows)}  # 表2行号 -> vals2 下标
 
     def col_first_nonempty(vals_list, col):
+        # 空字符串/空白字符串不算“非空值”，必须跳过继续找（2507.xls 的教训：
+        # 表2 日期列前 16 行是 '' 文本格，旧逻辑把它当第一个值、解析失败，
+        # 把日期对误判成文本对，整表 0 匹配）
         for rv in vals_list:
             v = rv[col - 1] if col - 1 < len(rv) else None
-            if v is not None:
-                return v
+            if v is None:
+                continue
+            if isinstance(v, str) and v.strip() == "":
+                continue
+            return v
         return None
 
     # 每对列判型：两边第一个非空值都是日期时间 -> 时间对，其余 -> 文本对
