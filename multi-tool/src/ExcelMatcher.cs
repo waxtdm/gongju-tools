@@ -21,6 +21,8 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Xml;
+using ICSharpCode.SharpZipLib.Zip;
 using NPOI.HSSF.UserModel;
 using NPOI.OpenXmlFormats.Spreadsheet;
 using NPOI.SS.Formula.Eval;
@@ -269,7 +271,7 @@ namespace MultiTool
             }
         }
 
-        private static void SetCellValue(ICell cell, object value)
+        private static void SetCellValue(ICell cell, object value, ICellStyle dateStyle = null)
         {
             if (value == null)
             {
@@ -299,6 +301,10 @@ namespace MultiTool
             if (value is DateTime)
             {
                 cell.SetCellValue((DateTime)value);
+                // NPOI 写 DateTime 不自动带日期格式，不加这一步 Excel 里会显示成 45658.35 这样的序列号；
+                // 调用方在 .xls 转换时传入 dateStyle（与 Python openpyxl 自动格式一致）
+                if (dateStyle != null)
+                    cell.CellStyle = dateStyle;
                 return;
             }
             cell.SetCellValue(value.ToString());
@@ -319,6 +325,9 @@ namespace MultiTool
                 src = new HSSFWorkbook(fs);
             }
             XSSFWorkbook wb = new XSSFWorkbook();
+            // 日期格专用样式：NPOI 写 DateTime 不自动带格式，没有它日期在 Excel 里显示成序列号
+            ICellStyle dateStyle = wb.CreateCellStyle();
+            dateStyle.DataFormat = wb.CreateDataFormat().GetFormat("yyyy-mm-dd h:mm:ss");
             // 默认字体颜色改成 theme 1（与 openpyxl 新建工作簿的默认字体一致，
             // 否则 NPOI 默认写 indexed 8，openpyxl 读出来颜色类型不同；显示上都是黑色）
             try
@@ -355,7 +364,7 @@ namespace MultiTool
                         object v = ReadCellValue(cell);
                         if (v == null)
                             continue;
-                        SetCellValue(nrow.CreateCell(c), v);
+                        SetCellValue(nrow.CreateCell(c), v, dateStyle);
                     }
                 }
             }
@@ -364,17 +373,426 @@ namespace MultiTool
             return wb;
         }
 
+        // .xlsx/.xlsm 直接 new XSSFWorkbook（不用 WorkbookFactory.Create 做格式探测，
+        // 探测本身不慢，但直接构造更明确；.xls 仍走 ConvertXls 转新工作簿）
         private static IWorkbook LoadWorkbook(string path)
         {
             if (IsXls(path))
                 return ConvertXls(path);
             using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read))
             {
-                return WorkbookFactory.Create(fs);
+                return new XSSFWorkbook(fs);
             }
         }
 
-        // 给界面用：读工作表名列表，.xls 也能读
+        // 给界面用：公开加载一次工作簿（供 MainForm 缓存复用，比对完不重复解析）
+        public static IWorkbook LoadWorkbookPublic(string path)
+        {
+            return LoadWorkbook(path);
+        }
+
+        // ---------- 流式读 .xlsx/.xlsm 的表名与表头（不全量解析工作簿） ----------
+        // 用 SharpZipLib（NPOI 自带，已内嵌进 EXE）直接读 zip 里的 workbook.xml /
+        // 对应 sheet 的 XML，只读到表头行就停；共享字符串只按需取。
+        // .xls 走老路全量解析（BIFF 解析本身很快）。
+        // 返回值与原来全量解析版一致：表名按 workbook.xml 里的顺序；
+        // 表头是原始值列表（字符串/数字/布尔/日期时间，空字符串按 null 算）。
+
+        private class XlsxSheetEntry
+        {
+            public string Name;
+            public string Target; // 如 xl/worksheets/sheet1.xml
+        }
+
+        private static ZipEntry FindZipEntry(ZipFile zf, string name)
+        {
+            ZipEntry e = zf.GetEntry(name);
+            if (e != null)
+                return e;
+            foreach (ZipEntry en in zf)
+            {
+                if (string.Equals(en.Name, name, StringComparison.OrdinalIgnoreCase))
+                    return en;
+            }
+            return null;
+        }
+
+        // workbook.xml 里的 sheet 顺序 + workbook.xml.rels 里的 rId->目标映射
+        private static List<XlsxSheetEntry> ReadXlsxSheetMap(ZipFile zf)
+        {
+            Dictionary<string, string> rels = new Dictionary<string, string>();
+            ZipEntry relsEntry = FindZipEntry(zf, "xl/_rels/workbook.xml.rels");
+            if (relsEntry != null)
+            {
+                using (Stream s = zf.GetInputStream(relsEntry))
+                using (XmlReader r = XmlReader.Create(s))
+                {
+                    while (r.Read())
+                    {
+                        if (r.NodeType == XmlNodeType.Element && r.LocalName == "Relationship")
+                        {
+                            string id = r.GetAttribute("Id");
+                            string target = r.GetAttribute("Target");
+                            if (id != null && target != null)
+                                rels[id] = target;
+                        }
+                    }
+                }
+            }
+            List<XlsxSheetEntry> list = new List<XlsxSheetEntry>();
+            ZipEntry wbEntry = FindZipEntry(zf, "xl/workbook.xml");
+            if (wbEntry == null)
+                throw new Exception("不是有效的 .xlsx 文件：找不到 xl/workbook.xml");
+            using (Stream s = zf.GetInputStream(wbEntry))
+            using (XmlReader r = XmlReader.Create(s))
+            {
+                while (r.Read())
+                {
+                    if (r.NodeType == XmlNodeType.Element && r.LocalName == "sheet")
+                    {
+                        string name = r.GetAttribute("name");
+                        string rid = r.GetAttribute("id", "http://schemas.openxmlformats.org/officeDocument/2006/relationships");
+                        string target = null;
+                        if (rid != null)
+                            rels.TryGetValue(rid, out target);
+                        if (target != null)
+                        {
+                            if (target.StartsWith("/"))
+                                target = target.Substring(1);
+                            else if (!target.StartsWith("xl/"))
+                                target = "xl/" + target;
+                        }
+                        list.Add(new XlsxSheetEntry { Name = name, Target = target });
+                    }
+                }
+            }
+            return list;
+        }
+
+        // 列引用 "C1" -> 0-based 列号（无引用时返回 -1，调用方按顺序补）
+        private static int ColumnIndexFromRef(string cellRef)
+        {
+            if (string.IsNullOrEmpty(cellRef))
+                return -1;
+            int col = 0;
+            bool any = false;
+            foreach (char c in cellRef)
+            {
+                if (c >= 'A' && c <= 'Z') { col = col * 26 + (c - 'A' + 1); any = true; }
+                else if (c >= 'a' && c <= 'z') { col = col * 26 + (c - 'a' + 1); any = true; }
+                else break;
+            }
+            return any ? col - 1 : -1;
+        }
+
+        private class RawCell
+        {
+            public int Col;       // 0-based
+            public string Kind;   // "s" 共享字符串 / "inline" / "str" / "n" / "b" / "e" / "formula" / "blank"
+            public string Text;
+            public int SharedIdx = -1;
+            public int StyleIdx = 0;
+        }
+
+        // 读一个 <c> 元素（调用时 r 停在 <c> 开始元素上，返回时停在 </c> 上）
+        private static RawCell ParseCellXml(XmlReader r)
+        {
+            RawCell cell = new RawCell();
+            cell.Col = ColumnIndexFromRef(r.GetAttribute("r"));
+            string t = r.GetAttribute("t");
+            int si = 0;
+            int.TryParse(r.GetAttribute("s"), out si);
+            cell.StyleIdx = si;
+            if (r.IsEmptyElement)
+            {
+                cell.Kind = "blank";
+                return cell;
+            }
+            int depth = r.Depth;
+            string formula = null;
+            // 注意：ReadElementContentAsString() 读完会把指针停在子元素结束标记之后
+            // （例如读完 <v> 后指针在 </c> 上），所以不能用 while (r.Read()) 先读再判——
+            // 下一次 Read() 会直接跳过 </c>，把后面整行甚至整表都吞进这一个格子。
+            // 这里改成先判断当前节点、再 Read() 的循环（每次循环要么推进指针、要么退出）。
+            while (true)
+            {
+                if (r.NodeType == XmlNodeType.EndElement && r.LocalName == "c" && r.Depth == depth)
+                    break;
+                if (r.NodeType == XmlNodeType.Element && r.LocalName == "v")
+                {
+                    string v = r.ReadElementContentAsString();
+                    if (t == "s")
+                    {
+                        int idx;
+                        if (int.TryParse(v, out idx)) { cell.Kind = "s"; cell.SharedIdx = idx; }
+                        else cell.Kind = "blank";
+                    }
+                    else if (t == "str") { cell.Kind = "str"; cell.Text = v; }
+                    else if (t == "b") { cell.Kind = "b"; cell.Text = v; }
+                    else if (t == "e") { cell.Kind = "e"; cell.Text = v; }
+                    else { cell.Kind = "n"; cell.Text = v; }
+                }
+                else if (r.NodeType == XmlNodeType.Element && r.LocalName == "is")
+                {
+                    if (r.IsEmptyElement)
+                    {
+                        cell.Kind = "inline";
+                        cell.Text = "";
+                    }
+                    else
+                    {
+                        StringBuilder sb = new StringBuilder();
+                        int isDepth = r.Depth;
+                        while (true)
+                        {
+                            if (r.NodeType == XmlNodeType.EndElement && r.LocalName == "is" && r.Depth == isDepth)
+                                break;
+                            if (r.NodeType == XmlNodeType.Element && r.LocalName == "t")
+                                sb.Append(r.ReadElementContentAsString());
+                            else if (!r.Read())
+                                break;
+                        }
+                        cell.Kind = "inline";
+                        cell.Text = sb.ToString();
+                    }
+                }
+                else if (r.NodeType == XmlNodeType.Element && r.LocalName == "f")
+                {
+                    formula = r.ReadElementContentAsString();
+                }
+                else if (!r.Read())
+                {
+                    break;
+                }
+            }
+            if (cell.Kind == null)
+            {
+                if (formula != null) { cell.Kind = "formula"; cell.Text = formula; }
+                else cell.Kind = "blank";
+            }
+            return cell;
+        }
+
+        // 读目标行的全部格子（调用时 r 停在 <row> 开始元素上）
+        private static List<RawCell> ParseRowCellsXml(XmlReader r)
+        {
+            List<RawCell> cells = new List<RawCell>();
+            if (r.IsEmptyElement)
+                return cells;
+            int depth = r.Depth;
+            int nextCol = 0;
+            while (r.Read())
+            {
+                if (r.NodeType == XmlNodeType.EndElement && r.LocalName == "row" && r.Depth == depth)
+                    break;
+                if (r.NodeType == XmlNodeType.Element && r.LocalName == "c")
+                {
+                    RawCell cell = ParseCellXml(r);
+                    if (cell.Col < 0)
+                        cell.Col = nextCol;
+                    nextCol = cell.Col + 1;
+                    cells.Add(cell);
+                }
+            }
+            return cells;
+        }
+
+        // styles.xml：style 序号 -> numFmtId；自定义格式 numFmtId -> formatCode
+        private static void ReadStylesXml(ZipFile zf, out Dictionary<int, int> styleNumFmt,
+            out Dictionary<int, string> customFmts)
+        {
+            styleNumFmt = new Dictionary<int, int>();
+            customFmts = new Dictionary<int, string>();
+            ZipEntry st = FindZipEntry(zf, "xl/styles.xml");
+            if (st == null)
+                return;
+            using (Stream s = zf.GetInputStream(st))
+            using (XmlReader r = XmlReader.Create(s))
+            {
+                bool inNumFmts = false;
+                bool inCellXfs = false;
+                while (r.Read())
+                {
+                    if (r.NodeType == XmlNodeType.Element && r.LocalName == "numFmts") inNumFmts = true;
+                    else if (r.NodeType == XmlNodeType.EndElement && r.LocalName == "numFmts") inNumFmts = false;
+                    else if (r.NodeType == XmlNodeType.Element && r.LocalName == "cellXfs") inCellXfs = true;
+                    else if (r.NodeType == XmlNodeType.EndElement && r.LocalName == "cellXfs") inCellXfs = false;
+                    else if (r.NodeType == XmlNodeType.Element && r.LocalName == "numFmt" && inNumFmts)
+                    {
+                        int id;
+                        string code = r.GetAttribute("formatCode");
+                        if (int.TryParse(r.GetAttribute("numFmtId"), out id) && code != null)
+                            customFmts[id] = code;
+                    }
+                    else if (r.NodeType == XmlNodeType.Element && r.LocalName == "xf" && inCellXfs)
+                    {
+                        int id = 0;
+                        int.TryParse(r.GetAttribute("numFmtId"), out id);
+                        styleNumFmt[styleNumFmt.Count] = id;
+                    }
+                }
+            }
+        }
+
+        // 自定义数字格式里是否含日期时间记号（去掉引号段和 [...] 段后再看 y/m/d/h/s）
+        private static bool FormatHasDateTokens(string code)
+        {
+            StringBuilder sb = new StringBuilder();
+            bool inQuote = false;
+            bool inBracket = false;
+            foreach (char c in code)
+            {
+                if (c == '"') { inQuote = !inQuote; continue; }
+                if (c == '[') { inBracket = true; continue; }
+                if (c == ']') { inBracket = false; continue; }
+                if (inQuote || inBracket) continue;
+                sb.Append(c);
+            }
+            string s = sb.ToString().ToLowerInvariant();
+            return s.IndexOf('y') >= 0 || s.IndexOf('m') >= 0 || s.IndexOf('d') >= 0 ||
+                s.IndexOf('h') >= 0 || s.IndexOf('s') >= 0;
+        }
+
+        private static bool IsDateStyle(int styleIdx, Dictionary<int, int> styleNumFmt,
+            Dictionary<int, string> customFmts)
+        {
+            int fmtId;
+            if (!styleNumFmt.TryGetValue(styleIdx, out fmtId))
+                return false;
+            if (fmtId >= 164)
+            {
+                string code;
+                if (customFmts.TryGetValue(fmtId, out code))
+                    return FormatHasDateTokens(code);
+                return false;
+            }
+            switch (fmtId)
+            {
+                case 14: case 15: case 16: case 17: case 18: case 19: case 20: case 21: case 22:
+                case 27: case 28: case 29: case 30: case 31: case 32: case 33: case 34: case 35: case 36:
+                case 45: case 46: case 47: case 50: case 57:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        // 流式读共享字符串表，只取需要的下标（读到最大下标就停）
+        private static Dictionary<int, string> ReadSharedStrings(ZipFile zf, HashSet<int> wanted)
+        {
+            Dictionary<int, string> dict = new Dictionary<int, string>();
+            if (wanted.Count == 0)
+                return dict;
+            ZipEntry ssEntry = FindZipEntry(zf, "xl/sharedStrings.xml");
+            if (ssEntry == null)
+                return dict;
+            int maxWant = -1;
+            foreach (int i in wanted)
+                if (i > maxWant) maxWant = i;
+            int idx = -1;
+            using (Stream s = zf.GetInputStream(ssEntry))
+            using (XmlReader r = XmlReader.Create(s))
+            {
+                while (r.Read())
+                {
+                    if (r.NodeType == XmlNodeType.Element && r.LocalName == "si")
+                    {
+                        idx++;
+                        if (idx > maxWant)
+                            break;
+                        if (!wanted.Contains(idx))
+                        {
+                            if (!r.IsEmptyElement)
+                            {
+                                // 注意：不能用 r.Skip()——Skip() 会把指针停在下一个兄弟节点
+                                // （即下一个 <si> 的开始标记）上，外层 while (r.Read()) 再读一次
+                                // 就直接越过它，导致 idx 漏计、后面的串全错位；表头串不在共享串表
+                                // 开头时（真实文件常这样）表头就全取错。改成手动读到本 </si> 结束
+                                // 标记，指针停在 </si> 上，外层 Read() 正好落在下一个 <si> 上。
+                                int d = r.Depth;
+                                while (!(r.NodeType == XmlNodeType.EndElement && r.LocalName == "si" && r.Depth == d))
+                                {
+                                    if (!r.Read())
+                                        break;
+                                }
+                            }
+                            continue;
+                        }
+                        dict[idx] = ReadSharedStringItem(r);
+                    }
+                }
+            }
+            return dict;
+        }
+
+        // 读一个 <si> 元素（调用时 r 停在 <si> 开始元素上），拼接其中所有 <t>（跳过 <rPh> 里的）
+        private static string ReadSharedStringItem(XmlReader r)
+        {
+            StringBuilder sb = new StringBuilder();
+            if (r.IsEmptyElement)
+                return "";
+            int depth = r.Depth;
+            bool inRPh = false;
+            // 同 ParseCellXml 的注释：ReadElementContentAsString() 之后指针已在 </t> 之后，
+            // 先判断当前节点再 Read()，否则会跳过 </si> 把后面所有共享字符串吞进第一条。
+            while (true)
+            {
+                if (r.NodeType == XmlNodeType.EndElement && r.LocalName == "si" && r.Depth == depth)
+                    break;
+                if (r.NodeType == XmlNodeType.Element && r.LocalName == "rPh") inRPh = true;
+                else if (r.NodeType == XmlNodeType.EndElement && r.LocalName == "rPh") inRPh = false;
+                if (r.NodeType == XmlNodeType.Element && r.LocalName == "t" && !inRPh)
+                {
+                    sb.Append(r.ReadElementContentAsString());
+                    continue;
+                }
+                if (!r.Read())
+                    break;
+            }
+            return sb.ToString();
+        }
+
+        // 原始格子转成值（与 ReadCellValue 的语义一致：日期格式的数字格读成 DateTime，
+        // 公式格读成公式字符串，空字符串按 null 算由调用方处理）
+        private static object RawCellToValue(RawCell cell, Dictionary<int, string> shared,
+            Dictionary<int, int> styleNumFmt, Dictionary<int, string> customFmts)
+        {
+            switch (cell.Kind)
+            {
+                case "s":
+                    string sv;
+                    if (shared.TryGetValue(cell.SharedIdx, out sv))
+                        return sv;
+                    return null;
+                case "inline":
+                case "str":
+                    return cell.Text;
+                case "b":
+                    return cell.Text == "1" || cell.Text == "true";
+                case "e":
+                    return cell.Text;
+                case "formula":
+                    return "=" + cell.Text;
+                case "n":
+                    double d;
+                    if (!double.TryParse(cell.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out d))
+                        return null;
+                    if (IsDateStyle(cell.StyleIdx, styleNumFmt, customFmts))
+                    {
+                        if (d >= 0 && d < 1)
+                        {
+                            DateTime t = new DateTime(1899, 12, 30).AddDays(d);
+                            return new DateTime(2000, 1, 1, t.Hour, t.Minute, t.Second);
+                        }
+                        return new DateTime(1899, 12, 30).AddDays(d);
+                    }
+                    return d;
+                default:
+                    return null;
+            }
+        }
+
+        // 给界面用：读工作表名列表，.xls 也能读（.xlsx/.xlsm 走流式读，不全量解析）
         public static List<string> ReadSheetNames(string path)
         {
             if (IsXls(path))
@@ -388,38 +806,112 @@ namespace MultiTool
                     return names;
                 }
             }
-            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read))
+            using (ZipFile zf = new ZipFile(path))
             {
-                IWorkbook wb = WorkbookFactory.Create(fs);
                 List<string> names = new List<string>();
-                for (int i = 0; i < wb.NumberOfSheets; i++)
-                    names.Add(wb.GetSheetName(i));
+                foreach (XlsxSheetEntry e in ReadXlsxSheetMap(zf))
+                    names.Add(e.Name);
                 return names;
             }
         }
 
         // 给界面用：读某表头行的原始值列表，.xls 也能读（空字符串按 None 算）
+        // .xlsx/.xlsm 走流式读：只读目标 sheet 的表头行，不全量解析
         public static List<object> ReadHeaders(string path, string sheet, int headerRow)
         {
-            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read))
+            if (IsXls(path))
             {
-                IWorkbook wb = IsXls(path) ? (IWorkbook)new HSSFWorkbook(fs) : WorkbookFactory.Create(fs);
-                ISheet ws = wb.GetSheet(sheet);
-                List<object> vals = new List<object>();
-                if (ws == null)
-                    return vals;
-                IRow row = ws.GetRow(headerRow - 1);
-                if (row != null)
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read))
                 {
-                    for (int c = row.FirstCellNum; c < row.LastCellNum; c++)
+                    IWorkbook wb = new HSSFWorkbook(fs);
+                    ISheet ws = wb.GetSheet(sheet);
+                    List<object> vals = new List<object>();
+                    if (ws == null)
+                        return vals;
+                    IRow row = ws.GetRow(headerRow - 1);
+                    if (row != null)
                     {
-                        if (c < 0)
-                            continue;
-                        object v = ReadCellValue(row.GetCell(c));
-                        if (v is string && (string)v == "")
-                            v = null;
-                        vals.Add(v);
+                        for (int c = row.FirstCellNum; c < row.LastCellNum; c++)
+                        {
+                            if (c < 0)
+                                continue;
+                            object v = ReadCellValue(row.GetCell(c));
+                            if (v is string && (string)v == "")
+                                v = null;
+                            vals.Add(v);
+                        }
                     }
+                    return vals;
+                }
+            }
+            using (ZipFile zf = new ZipFile(path))
+            {
+                List<XlsxSheetEntry> map = ReadXlsxSheetMap(zf);
+                XlsxSheetEntry target = null;
+                int targetIndex = -1;
+                for (int i = 0; i < map.Count; i++)
+                {
+                    if (map[i].Name == sheet) { target = map[i]; targetIndex = i; break; }
+                }
+                List<object> empty = new List<object>();
+                if (target == null)
+                    return empty;
+                ZipEntry sheetEntry = null;
+                if (target.Target != null)
+                    sheetEntry = FindZipEntry(zf, target.Target);
+                if (sheetEntry == null)
+                    sheetEntry = FindZipEntry(zf, "xl/worksheets/sheet" + (targetIndex + 1) + ".xml");
+                if (sheetEntry == null)
+                    return empty;
+                Dictionary<int, int> styleNumFmt;
+                Dictionary<int, string> customFmts;
+                ReadStylesXml(zf, out styleNumFmt, out customFmts);
+                List<RawCell> cells = null;
+                using (Stream s = zf.GetInputStream(sheetEntry))
+                using (XmlReader r = XmlReader.Create(s))
+                {
+                    bool inSheetData = false;
+                    while (r.Read())
+                    {
+                        if (r.NodeType == XmlNodeType.Element && r.LocalName == "sheetData")
+                            inSheetData = true;
+                        if (!inSheetData)
+                            continue;
+                        if (r.NodeType == XmlNodeType.Element && r.LocalName == "row")
+                        {
+                            int rr = 0;
+                            int.TryParse(r.GetAttribute("r"), out rr);
+                            if (rr == headerRow) { cells = ParseRowCellsXml(r); break; }
+                            if (rr > headerRow) break;
+                        }
+                    }
+                }
+                if (cells == null)
+                    return empty;
+                HashSet<int> wanted = new HashSet<int>();
+                foreach (RawCell c in cells)
+                {
+                    if (c.Kind == "s")
+                        wanted.Add(c.SharedIdx);
+                }
+                Dictionary<int, string> shared = ReadSharedStrings(zf, wanted);
+                cells.Sort(delegate(RawCell a, RawCell b) { return a.Col.CompareTo(b.Col); });
+                int maxCol = -1;
+                foreach (RawCell c in cells)
+                    if (c.Col > maxCol) maxCol = c.Col;
+                Dictionary<int, RawCell> byCol = new Dictionary<int, RawCell>();
+                foreach (RawCell c in cells)
+                    byCol[c.Col] = c;
+                List<object> vals = new List<object>();
+                for (int i = 0; i <= maxCol; i++)
+                {
+                    object v = null;
+                    RawCell c;
+                    if (byCol.TryGetValue(i, out c))
+                        v = RawCellToValue(c, shared, styleNumFmt, customFmts);
+                    if (v is string && (string)v == "")
+                        v = null;
+                    vals.Add(v);
                 }
                 return vals;
             }
@@ -488,9 +980,17 @@ namespace MultiTool
         public static MatchResult RunMatch(string inputPath, string outputPath, MatchConfig cfg,
             Action<string> log, Action<int, int> progress)
         {
+            IWorkbook wb = LoadWorkbook(inputPath);
+            return RunMatch(wb, outputPath, cfg, log, progress);
+        }
+
+        // 已加载好的工作簿直接比对（MainForm 缓存复用：同一文件重复比对不再重新解析）
+        public static MatchResult RunMatch(IWorkbook wb, string outputPath, MatchConfig cfg,
+            Action<string> log, Action<int, int> progress)
+        {
             Stopwatch sw = Stopwatch.StartNew();
             cfg.Validate();
-            IWorkbook wb = LoadWorkbook(inputPath);
+            StripPreviousResults(wb, cfg);
             ISheet ws1 = wb.GetSheet(cfg.Sheet1);
             ISheet ws2 = wb.GetSheet(cfg.Sheet2);
             if (ws1 == null || ws2 == null)
@@ -730,6 +1230,57 @@ namespace MultiTool
             return result;
         }
 
+        // 剥掉上一次比对追加的结果列（只用于缓存复用的工作簿：新鲜加载的工作簿没有这两列，
+        // 检测不到就什么都不做。判断列头是“判断结果（容差X）”+紧邻的“判断结果（无容差）”，
+        // 两个都对上才剥，避免误删用户自己的同名列）
+        private static void StripPreviousResults(IWorkbook wb, MatchConfig cfg)
+        {
+            ISheet ws1 = wb.GetSheet(cfg.Sheet1);
+            ISheet ws2 = wb.GetSheet(cfg.Sheet2);
+            if (ws1 == null || ws2 == null)
+                return;
+            IRow hdr = ws1.GetRow(cfg.HeaderRow - 1);
+            if (hdr == null || hdr.LastCellNum <= 0)
+                return;
+            int verdictCol = -1; // 1-based
+            for (int c = 1; c <= hdr.LastCellNum; c++)
+            {
+                ICell cell = hdr.GetCell(c - 1);
+                if (cell == null)
+                    continue;
+                object v = ReadCellValue(cell);
+                if (v is string && ((string)v).StartsWith("判断结果（容差"))
+                {
+                    ICell next = hdr.GetCell(c);
+                    object nv = (next == null) ? null : ReadCellValue(next);
+                    if (nv is string && (string)nv == "判断结果（无容差）")
+                    {
+                        verdictCol = c;
+                        break;
+                    }
+                }
+            }
+            if (verdictCol <= 0)
+                return;
+            int maxCol2 = SheetMaxColumn(ws2);
+            int appendStart = verdictCol - maxCol2; // 1-based
+            if (appendStart < 1)
+                return;
+            int lastCol = verdictCol + 1;
+            for (int r = ws1.FirstRowNum; r <= ws1.LastRowNum; r++)
+            {
+                IRow row = ws1.GetRow(r);
+                if (row == null)
+                    continue;
+                for (int c = appendStart; c <= lastCol; c++)
+                {
+                    ICell cell = row.GetCell(c - 1);
+                    if (cell != null)
+                        row.RemoveCell(cell);
+                }
+            }
+        }
+
         private static IRow GetOrCreateRow(ISheet ws, int row0Based)
         {
             IRow row = ws.GetRow(row0Based);
@@ -789,11 +1340,18 @@ namespace MultiTool
 
         private static object FirstNonEmpty(List<object[]> rows, int col1Based)
         {
+            // 空字符串/空白字符串不算“非空值”，必须跳过继续找（2507.xls 的教训：
+            // 表2 日期列前 16 行是 '' 文本格，旧逻辑把它当第一个值、解析失败，
+            // 把日期对误判成文本对，整表 0 匹配）
             foreach (object[] rv in rows)
             {
                 object v = (col1Based - 1 < rv.Length) ? rv[col1Based - 1] : null;
-                if (v != null)
-                    return v;
+                if (v == null)
+                    continue;
+                string s = v as string;
+                if (s != null && s.Trim().Length == 0)
+                    continue;
+                return v;
             }
             return null;
         }

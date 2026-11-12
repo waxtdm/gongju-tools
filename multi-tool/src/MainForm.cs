@@ -12,6 +12,7 @@ using System.IO;
 using System.Reflection;
 using System.Threading;
 using System.Windows.Forms;
+using NPOI.SS.UserModel;
 
 namespace MultiTool
 {
@@ -71,6 +72,9 @@ private Button btnRun;
 private ProgressBar bar;
 private TextBox txtLog;
 private string structurePath = ""; // 用哪个文件来读工作表/表头（批量时=文件夹里的第一个文件）
+private IWorkbook cachedWb = null; // 单文件模式下已加载好的工作簿：选表/表头走流式读不占它，
+private string cachedPath = "";    // 开始比对时只加载一次，换容差重跑直接复用，换文件时释放
+private DateTime cachedWriteTime;  // 加载时文件的修改时间：文件在外面被改过就重新加载，不用旧缓存
 private List<string> headers1 = new List<string>();
 private List<string> headers2 = new List<string>();
 private Dictionary<string, int> colMap1 = new Dictionary<string, int>();
@@ -334,8 +338,23 @@ private void ModeChanged(object sender, EventArgs e)
 {
 txtPath.Text = "";
 structurePath = "";
+cachedWb = null;
+cachedPath = "";
 cbSheet1.Items.Clear();
 cbSheet2.Items.Clear();
+}
+
+// 取当前文件的已加载工作簿（没有就加载一次并缓存；换文件、文件被改过就重新加载，旧的丢弃）
+private IWorkbook GetCachedWorkbook(string path)
+{
+DateTime wt = File.GetLastWriteTimeUtc(path);
+if (cachedWb != null && string.Equals(cachedPath, path, StringComparison.OrdinalIgnoreCase)
+&& cachedWriteTime == wt)
+return cachedWb;
+cachedWb = ExcelMatcher.LoadWorkbookPublic(path);
+cachedPath = path;
+cachedWriteTime = wt;
+return cachedWb;
 }
 
 private void BtnBrowse_Click(object sender, EventArgs e)
@@ -406,6 +425,10 @@ RefreshColumns();
 
 private void SheetChanged(object sender, EventArgs e)
 {
+// 换工作表就丢弃缓存：缓存里的工作簿可能已被上一次比对改过（追加了结果列），
+// 换表后复用会算错，宁可重新加载
+cachedWb = null;
+cachedPath = "";
 RefreshColumns();
 }
 
@@ -568,7 +591,9 @@ Thread th = new Thread(delegate()
 {
 try
 {
-MatchResult res = ExcelMatcher.RunMatch(path, outPath, cfg,
+// 工作簿加载放在工作线程里（不在界面线程上卡住窗口）；同一文件只加载一次，换容差重跑直接复用
+IWorkbook wb = GetCachedWorkbook(path);
+MatchResult res = ExcelMatcher.RunMatch(wb, outPath, cfg,
 delegate(string m) { Log(m);},
 delegate(int done, int total) { SetProgress(done, total);});
 string msg = "比对完成！用时 " + ExcelMatcher.HumanizeDuration(res.ElapsedSeconds) +
