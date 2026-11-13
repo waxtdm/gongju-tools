@@ -58,6 +58,9 @@ return null;
 
 public class MainForm: Form
 {
+// 版本标识（窗口左上角唯一来源）：下次打包只改这一个常量，
+// 只显示在标题栏一行（“多功能工具 vX”），不再另占一行版本条。
+public const string VERSION = "v7-test";
 // ---------- Excel 页控件 ----------
 private RadioButton rbSingle;
 private RadioButton rbFolder;
@@ -67,8 +70,10 @@ private ComboBox cbSheet2;
 private Panel pairsPanel;
 private List<PairRow> pairRows = new List<PairRow>();
 private TextBox txtTolValue;
+private TextBox txtGreedySim;
 private ComboBox cbTolUnit;
 private Button btnRun;
+private Button btnReset;
 private ProgressBar bar;
 private TextBox txtLog;
 private string structurePath = ""; // 用哪个文件来读工作表/表头（批量时=文件夹里的第一个文件）
@@ -86,13 +91,15 @@ public Panel Frame;
 public Label Title;
 public ComboBox Cb1;
 public ComboBox Cb2;
+public CheckBox CbGreedy;
 public string V1 { get { return Cb1.Text;}}
 public string V2 { get { return Cb2.Text;}}
+public bool Greedy { get { return CbGreedy != null && CbGreedy.Checked;}}
 }
 
 public MainForm()
 {
-Text = "多功能工具";
+Text = "多功能工具 " + VERSION;
 ClientSize = new Size(880, 700);
 FormBorderStyle = FormBorderStyle.FixedSingle;
 MaximizeBox = false;
@@ -105,14 +112,18 @@ Controls.Add(tabs);
 TabPage pgExcel = new TabPage("Excel比对");
 TabPage pgSplit = new TabPage("图片分切");
 TabPage pgMerge = new TabPage("图片合并");
+TabPage pgSplitExcel = new TabPage("Excel拆表");
 tabs.TabPages.Add(pgExcel);
 tabs.TabPages.Add(pgSplit);
 tabs.TabPages.Add(pgMerge);
+tabs.TabPages.Add(pgSplitExcel);
 
 BuildExcelPage(pgExcel);
 ImageToolPages img = new ImageToolPages();
 img.BuildSplitPage(pgSplit);
 img.BuildMergePage(pgMerge);
+SplitToolPage split = new SplitToolPage();
+split.BuildSplitPage(pgSplitExcel);
 
 AddPair();
 AddPair();
@@ -201,12 +212,29 @@ btnAddPair.Click += delegate(object s, EventArgs e) { AddPair();};
 page.Controls.Add(btnAddPair);
 
 Label lbNote = new Label();
-lbNote.Text = "文本列精准相等、日期时间列只取年月日，两样都对上才算关联成功";
+lbNote.Text = "文本列精准相等、日期时间列只取年月日，两样都对上才算关联成功；勾上“贪心”的对：全匹配不上时放宽再找，配上的行会在“匹配方式”列标“贪心”，至少留一对不勾";
 lbNote.ForeColor = Color.Gray;
 lbNote.Location = new Point(180, y + 5);
 lbNote.Size = new Size(560, 20);
 page.Controls.Add(lbNote);
 y += 40;
+
+Label lbSim = new Label();
+lbSim.Text = "贪心相似度阈值：";
+lbSim.Location = new Point(16, y);
+lbSim.Size = new Size(120, 20);
+page.Controls.Add(lbSim);
+txtGreedySim = new TextBox();
+txtGreedySim.Text = "90";
+txtGreedySim.Location = new Point(140, y - 2);
+txtGreedySim.Size = new Size(60, 24);
+page.Controls.Add(txtGreedySim);
+Label lbSimUnit = new Label();
+lbSimUnit.Text = "%（放宽的文本对，名字相近到这个比例才算贪心；0 表示不卡名字）";
+lbSimUnit.Location = new Point(210, y + 2);
+lbSimUnit.Size = new Size(560, 20);
+page.Controls.Add(lbSimUnit);
+y += 32;
 
 SectionLabel(page, "4）判断容差（不参与关联，只用于判断结果列）", y); y += 26;
 
@@ -237,6 +265,13 @@ btnRun.Location = new Point(16, y);
 btnRun.Size = new Size(140, 34);
 btnRun.Click += BtnRun_Click;
 page.Controls.Add(btnRun);
+
+btnReset = new Button();
+btnReset.Text = "参数重置";
+btnReset.Location = new Point(164, y);
+btnReset.Size = new Size(140, 34);
+btnReset.Click += BtnReset_Click;
+page.Controls.Add(btnReset);
 y += 44;
 
 bar = new ProgressBar();
@@ -279,20 +314,25 @@ frame.Controls.Add(title);
 ComboBox cb1 = new ComboBox();
 cb1.DropDownStyle = ComboBoxStyle.DropDownList;
 cb1.Location = new Point(112, 2);
-cb1.Size = new Size(280, 24);
+cb1.Size = new Size(250, 24);
 cb1.Items.AddRange(headers1.ToArray());
 frame.Controls.Add(cb1);
 Label mid = new Label();
 mid.Text = "↔ 表2列";
-mid.Location = new Point(400, 5);
-mid.Size = new Size(60, 20);
+mid.Location = new Point(368, 5);
+mid.Size = new Size(56, 20);
 frame.Controls.Add(mid);
 ComboBox cb2 = new ComboBox();
 cb2.DropDownStyle = ComboBoxStyle.DropDownList;
-cb2.Location = new Point(464, 2);
-cb2.Size = new Size(280, 24);
+cb2.Location = new Point(430, 2);
+cb2.Size = new Size(250, 24);
 cb2.Items.AddRange(headers2.ToArray());
 frame.Controls.Add(cb2);
+CheckBox cbGreedy = new CheckBox();
+cbGreedy.Text = "贪心";
+cbGreedy.Location = new Point(688, 4);
+cbGreedy.Size = new Size(56, 20);
+frame.Controls.Add(cbGreedy);
 Button btnDel = new Button();
 btnDel.Text = "删除";
 btnDel.Location = new Point(750, 1);
@@ -303,6 +343,7 @@ row.Frame = frame;
 row.Title = title;
 row.Cb1 = cb1;
 row.Cb2 = cb2;
+row.CbGreedy = cbGreedy;
 btnDel.Click += delegate(object s, EventArgs e) { RemovePair(row);};
 pairsPanel.Controls.Add(frame);
 pairRows.Add(row);
@@ -438,23 +479,11 @@ List<object> vals = ExcelMatcher.ReadHeaders(structurePath, sheet, 1);
 List<string> disp = new List<string>();
 for (int i = 0; i < vals.Count; i++)
 {
-string col = ColumnLetter(i + 1);
+string col = ExcelMatcher.ColumnLetter(i + 1);
 string v = (vals[i] == null)? "(无表头)": vals[i].ToString();
 disp.Add(col + " - " + v);
 }
 return disp.ToArray();
-}
-
-private static string ColumnLetter(int col)
-{
-string s = "";
-while (col > 0)
-{
-col--;
-s = (char)('A' + col % 26) + s;
-col /= 26;
-}
-return s;
 }
 
 private void RefreshColumns()
@@ -541,6 +570,22 @@ if (tv < 0)
 MessageBox.Show("判断容差请填一个不小于 0 的数字（可带小数，如 1.5）", "提示");
 return null;
 }
+double sim;
+if (!double.TryParse(txtGreedySim.Text.Trim(),
+System.Globalization.NumberStyles.Float,
+System.Globalization.CultureInfo.InvariantCulture, out sim))
+{
+if (!double.TryParse(txtGreedySim.Text.Trim(), out sim) || sim < 0 || sim > 100)
+{
+MessageBox.Show("贪心相似度阈值请填 0 到 100 之间的数字（默认 90）", "提示");
+return null;
+}
+}
+if (sim < 0 || sim > 100)
+{
+MessageBox.Show("贪心相似度阈值请填 0 到 100 之间的数字（默认 90）", "提示");
+return null;
+}
 try
 {
 MatchConfig cfg = new MatchConfig();
@@ -548,11 +593,13 @@ cfg.Sheet1 = cbSheet1.Text;
 cfg.Sheet2 = cbSheet2.Text;
 cfg.TimeValue = tv;
 cfg.TimeUnit = cbTolUnit.Text;
+cfg.GreedySimThreshold = sim / 100.0;
 foreach (PairRow row in pairRows)
 {
 int a = colMap1[row.V1];
 int b = colMap2[row.V2];
 cfg.KeyPairs.Add(new int[] { a, b});
+cfg.KeyGreedy.Add(row.Greedy);
 }
 cfg.Validate();
 return cfg;
@@ -562,6 +609,40 @@ catch
 MessageBox.Show("请把两个工作表和每一对对比列都选好", "提示");
 return null;
 }
+}
+
+private void BtnReset_Click(object sender, EventArgs e)
+{
+ResetAll();
+}
+
+// 参数重置：全部清空，恢复到刚打开时的样子（文件、表、对比列、容差、阈值、日志、进度、缓存）
+private void ResetAll()
+{
+txtPath.Text = "";
+structurePath = "";
+cachedWb = null;
+cachedPath = "";
+rbSingle.Checked = true;
+cbSheet1.Items.Clear();
+cbSheet2.Items.Clear();
+cbSheet1.Text = "";
+cbSheet2.Text = "";
+headers1.Clear();
+headers2.Clear();
+colMap1.Clear();
+colMap2.Clear();
+foreach (PairRow row in pairRows)
+pairsPanel.Controls.Remove(row.Frame);
+pairRows.Clear();
+AddPair();
+AddPair();
+txtTolValue.Text = "10";
+cbTolUnit.SelectedIndex = 0;
+txtGreedySim.Text = "90";
+bar.Value = 0;
+txtLog.Clear();
+Log("参数已重置");
 }
 
 private void BtnRun_Click(object sender, EventArgs e)
@@ -575,6 +656,11 @@ return;
 MatchConfig cfg = MakeCfg();
 if (cfg == null)
 return;
+if (cfg.AllGreedy())
+{
+MessageBox.Show("贪心不能全勾：至少留一对不勾贪心，做关联的锚，否则贪心匹配不起作用", "提示");
+return;
+}
 btnRun.Enabled = false;
 bar.Value = 0;
 if (rbFolder.Checked)

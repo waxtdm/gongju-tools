@@ -38,9 +38,42 @@ namespace MultiTool
         public string Sheet1;
         public string Sheet2;
         public List<int[]> KeyPairs = new List<int[]>(); // 每对 {表1列号, 表2列号}，列号从 1 开始
+        public List<bool> KeyGreedy = new List<bool>(); // 每对是否启用贪心匹配（与 KeyPairs 一一对应；缺省=不启用）
+        public double GreedySimThreshold = 0.9; // 贪心相似度阈值（0..1，默认 90%）：放宽的文本对，名字相近到这个比例才算；0 表示不卡名字
         public int HeaderRow = 1;
         public double TimeValue = 10;    // 判断用的容差数值，可带小数
         public string TimeUnit = "秒";   // 秒/分钟/小时/天
+
+        // 第 p 对是否启用贪心（列表比 KeyPairs 短时按未启用处理，老调用方不用改）
+        public bool GreedyOf(int p)
+        {
+            return KeyGreedy != null && p < KeyGreedy.Count && KeyGreedy[p];
+        }
+
+        public bool AnyGreedy()
+        {
+            if (KeyGreedy == null)
+                return false;
+            foreach (bool g in KeyGreedy)
+            {
+                if (g)
+                    return true;
+            }
+            return false;
+        }
+
+        // 是否所有对都勾了贪心（全勾时贪心没有锚，不起作用）
+        public bool AllGreedy()
+        {
+            if (KeyPairs == null || KeyPairs.Count == 0)
+                return false;
+            for (int p = 0; p < KeyPairs.Count; p++)
+            {
+                if (!GreedyOf(p))
+                    return false;
+            }
+            return true;
+        }
 
         public double ToleranceSeconds
         {
@@ -89,6 +122,7 @@ namespace MultiTool
         public int ViolationRows;    // 带容差判断：违规行数
         public int RawNormalRows;    // 无容差判断：正常行数
         public int RawViolationRows; // 无容差判断：违规行数
+        public int GreedyRows;       // 贪心匹配行数（全匹配之外的第二轮）
         public double ElapsedSeconds;
     }
 
@@ -180,6 +214,19 @@ namespace MultiTool
             return null;
         }
 
+        // ---------- 列号转列字母（1 -> A，27 -> AA） ----------
+        public static string ColumnLetter(int col)
+        {
+            string s = "";
+            while (col > 0)
+            {
+                col--;
+                s = (char)('A' + col % 26) + s;
+                col /= 26;
+            }
+            return s;
+        }
+
         // ---------- 文本精准相等（与 Python text_key 一致） ----------
         public static string TextKey(object value)
         {
@@ -216,6 +263,47 @@ namespace MultiTool
                 else if (c >= '\uff01' && c <= '\uff5e')
                     sb.Append((char)(c - 0xfee0));
                 else
+                    sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        // 贪心文本相似度：先归一（与 TextKey 同样的全半角折叠，再去空格、去括号及括号内容），
+        // 再算相同字数 ÷ 较长一方字数（0..1）；任一为空返回 0
+        public static double TextSimilarity(object v1, object v2)
+        {
+            string s1 = SimText(v1);
+            string s2 = SimText(v2);
+            if (s1.Length == 0 || s2.Length == 0)
+                return 0;
+            HashSet<char> a = new HashSet<char>(s1);
+            HashSet<char> b = new HashSet<char>(s2);
+            int common = 0;
+            foreach (char c in a)
+            {
+                if (b.Contains(c))
+                    common++;
+            }
+            return (double)common / Math.Max(a.Count, b.Count);
+        }
+
+        private static string SimText(object value)
+        {
+            if (value == null)
+                return "";
+            string s = FullToHalf(value.ToString().Trim());
+            StringBuilder sb = new StringBuilder(s.Length);
+            int depth = 0;
+            foreach (char c in s)
+            {
+                if (c == '(')
+                    depth++;
+                else if (c == ')')
+                {
+                    if (depth > 0)
+                        depth--;
+                }
+                else if (depth == 0 && c != ' ')
                     sb.Append(c);
             }
             return sb.ToString();
@@ -271,7 +359,7 @@ namespace MultiTool
             }
         }
 
-        private static void SetCellValue(ICell cell, object value, ICellStyle dateStyle = null)
+        public static void SetCellValue(ICell cell, object value, ICellStyle dateStyle = null)
         {
             if (value == null)
             {
@@ -926,10 +1014,50 @@ namespace MultiTool
         }
 
         // ---------- 内部：取一整张表的值 ----------
-        private static int SheetMaxColumn(ISheet ws)
+        // 一行是否全空（null、空串、纯空白都算空；数字/日期/布尔/公式格算有值）
+        private static bool RowIsEmpty(IRow row)
+        {
+            if (row == null)
+                return true;
+            for (int c = row.FirstCellNum; c < row.LastCellNum; c++)
+            {
+                if (c < 0)
+                    continue;
+                object v = ReadCellValue(row.GetCell(c));
+                if (v == null)
+                    continue;
+                string s = v as string;
+                if (s != null)
+                {
+                    if (s.Trim().Length == 0)
+                        continue;
+                    return false;
+                }
+                return false;
+            }
+            return true;
+        }
+
+        // 最后一行有数据的行号（0-based；全空表返回 -1）。
+        // 只认“尾部”空行：中间的空行照样保留，表1行数不变。
+        public static int LastDataRow(ISheet ws)
+        {
+            for (int r = ws.LastRowNum; r >= ws.FirstRowNum; r--)
+            {
+                IRow row = ws.GetRow(r);
+                if (!RowIsEmpty(row))
+                    return r;
+            }
+            return -1;
+        }
+
+        public static int SheetMaxColumn(ISheet ws)
         {
             int max = 0;
-            for (int r = ws.FirstRowNum; r <= ws.LastRowNum; r++)
+            int last = LastDataRow(ws);
+            if (last < 0)
+                return 0;
+            for (int r = ws.FirstRowNum; r <= last; r++)
             {
                 IRow row = ws.GetRow(r);
                 if (row == null)
@@ -943,7 +1071,10 @@ namespace MultiTool
         private static List<object[]> ReadRows(ISheet ws, int dataStartRow1Based, int maxCol)
         {
             List<object[]> rows = new List<object[]>();
-            for (int r = dataStartRow1Based - 1; r <= ws.LastRowNum; r++)
+            int last = LastDataRow(ws);
+            if (last < dataStartRow1Based - 1)
+                return rows;
+            for (int r = dataStartRow1Based - 1; r <= last; r++)
             {
                 object[] vals = new object[maxCol];
                 IRow row = ws.GetRow(r);
@@ -1128,7 +1259,7 @@ namespace MultiTool
                     verdict = (t2First <= ((DateTime)t1[0]).AddSeconds(tol)) ? "正常" : "违规";
                     verdictRaw = (t2First <= (DateTime)t1[0]) ? "正常" : "违规";
                 }
-                chosen[n] = new object[] { bestIdx, verdict, verdictRaw };
+                chosen[n] = new object[] { bestIdx, verdict, verdictRaw, "全匹配" };
             }
 
             result.MatchedRows = chosen.Count;
@@ -1139,6 +1270,118 @@ namespace MultiTool
                 if ((string)cv[1] == "违规") result.ViolationRows++;
                 if ((string)cv[2] == "正常") result.RawNormalRows++;
                 if ((string)cv[2] == "违规") result.RawViolationRows++;
+                if ((string)cv[3] == "贪心") result.GreedyRows++;
+            }
+
+            // ---------- 第二轮：贪心（只处理第一轮没配上的行）----------
+            // 规则：只放宽勾了“启用贪心匹配”的对；按放宽对数从少到多逐级试，某一级找到就不再往下试；
+            // 同一级里按条件顺序试（先放宽条件1，不行再放宽条件2……）；候选挑法：被放宽的对，文本对按相似度计分、
+            // 时间对按日期相同计分，分高者优先，再按完整时间差最小（第一对时间列，与第一轮挑法一致），再取表2最前；
+            // 放宽的文本对相似度低于阈值（默认 90%）直接淘汰，一个字都对不上的行不配贪心；全放宽（无必卡对）不贪。
+            // 锚规则：必须至少留一对没勾贪心的对做关联锚；所有对都勾了贪心时第二轮直接不跑
+            // （否则会退化成只按日期、只按商品这类没有意义的匹配，比如不同人同一天的处方会被硬贴上）。
+            if (cfg.AnyGreedy() && !cfg.AllGreedy())
+            {
+                List<int> greedyPairs = new List<int>();
+                for (int p = 0; p < cfg.KeyPairs.Count; p++)
+                {
+                    if (cfg.GreedyOf(p))
+                        greedyPairs.Add(p);
+                }
+                List<int> unmatched = new List<int>();
+                for (int n = 0; n < vals1.Count; n++)
+                {
+                    if (!chosen.ContainsKey(n))
+                        unmatched.Add(n);
+                }
+                // 放宽组合的索引缓存：bitmask（相对 greedyPairs 的位）-> 该放宽组合的关联键索引
+                Dictionary<int, Dictionary<string, List<int>>> relaxedIndex =
+                    new Dictionary<int, Dictionary<string, List<int>>>();
+                for (int level = 1; level <= greedyPairs.Count && unmatched.Count > 0; level++)
+                {
+                    foreach (int mask in LevelMasks(greedyPairs.Count, level))
+                    {
+                        List<int> dropped = new List<int>();
+                        for (int j = 0; j < greedyPairs.Count; j++)
+                        {
+                            if ((mask & (1 << j)) != 0)
+                                dropped.Add(greedyPairs[j]);
+                        }
+                        List<int> keepPairs = new List<int>();
+                        for (int p = 0; p < cfg.KeyPairs.Count; p++)
+                        {
+                            if (!dropped.Contains(p))
+                                keepPairs.Add(p);
+                        }
+                        if (keepPairs.Count == 0)
+                            continue; // 全放宽等于没有关联条件，不贪
+                        // 保留对的两边列号 + 是否时间对（与 AssocKey 的参数对齐）
+                        List<int> keepCols1 = new List<int>();
+                        List<int> keepCols2 = new List<int>();
+                        List<bool> keepIsTime = new List<bool>();
+                        foreach (int p in keepPairs)
+                        {
+                            keepCols1.Add(cfg.KeyPairs[p][0]);
+                            keepCols2.Add(cfg.KeyPairs[p][1]);
+                            keepIsTime.Add(pairIsTime[p]);
+                        }
+                        Dictionary<string, List<int>> rindex;
+                        if (!relaxedIndex.TryGetValue(mask, out rindex))
+                        {
+                            rindex = BuildRelaxedIndex(vals2, keepCols2, keepIsTime, dtCache, tkCache);
+                            relaxedIndex[mask] = rindex;
+                        }
+                        List<int> still = new List<int>();
+                        foreach (int n in unmatched)
+                        {
+                            string k = AssocKey(vals1[n], keepCols1, keepIsTime, dtCache, tkCache);
+                            List<int> bucket = null;
+                            bool found = false;
+                            if (k != null && rindex.TryGetValue(k, out bucket))
+                            {
+                                DateTime?[] t1 = TimesOf(vals1[n], s1TimeCols, dtCache);
+                                int bestIdx = PickGreedyBest(vals1[n], vals2, bucket, dropped,
+                                    cfg.KeyPairs, pairIsTime, s2Times, t1, dtCache, tkCache,
+                                    cfg.GreedySimThreshold);
+                                if (bestIdx >= 0)
+                                {
+                                    string verdict = null;
+                                    string verdictRaw = null;
+                                    if (timePos.Count > 0 && t1.Length > 0 && t1[0] != null &&
+                                        s2Times[bestIdx].Length > 0 && s2Times[bestIdx][0] != null)
+                                    {
+                                        DateTime t2First = (DateTime)s2Times[bestIdx][0];
+                                        verdict = (t2First <= ((DateTime)t1[0]).AddSeconds(tol)) ? "正常" : "违规";
+                                        verdictRaw = (t2First <= (DateTime)t1[0]) ? "正常" : "违规";
+                                    }
+                                    chosen[n] = new object[] { bestIdx, verdict, verdictRaw, "贪心" };
+                                    found = true;
+                                }
+                            }
+                            if (!found)
+                                still.Add(n);
+                        }
+                        unmatched = still;
+                        if (unmatched.Count == 0)
+                            break;
+                    }
+                }
+            }
+
+            result.MatchedRows = chosen.Count;
+            result.UnmatchedRows = result.TotalS1 - result.MatchedRows;
+            result.NormalRows = 0;
+            result.ViolationRows = 0;
+            result.RawNormalRows = 0;
+            result.RawViolationRows = 0;
+            result.GreedyRows = 0;
+            foreach (object[] cv in chosen.Values)
+            {
+                if ((string)cv[1] == "正常") result.NormalRows++;
+                if ((string)cv[1] == "违规") result.ViolationRows++;
+                if ((string)cv[2] == "正常") result.RawNormalRows++;
+                if ((string)cv[2] == "违规") result.RawViolationRows++;
+                if ((string)cv[3] == "贪心") result.GreedyRows++;
             }
 
             // 写回：先追加表头，再逐行写匹配到的数据，最后加判断结果列
@@ -1158,6 +1401,7 @@ namespace MultiTool
             }
             int verdictCol = -1;
             int rawCol = -1;
+            int modeCol = -1;
             if (timePos.Count > 0)
             {
                 verdictCol = appendStart + maxCol2;
@@ -1175,6 +1419,21 @@ namespace MultiTool
                 rc.SetCellValue("判断结果（无容差）");
                 rc.CellStyle = verdictStyle;
                 ws1.SetColumnWidth(rawCol - 1, 15 * 256);
+                modeCol = rawCol + 1;
+            }
+            else
+            {
+                // 没有时间对就没有判断列，匹配方式列直接跟在追加的表2数据后面
+                modeCol = appendStart + maxCol2;
+            }
+            {
+                ICellStyle modeStyle = BuildVerdictHeaderStyle(wb);
+                ICell mc = hdr1.GetCell(modeCol - 1);
+                if (mc == null)
+                    mc = hdr1.CreateCell(modeCol - 1);
+                mc.SetCellValue("匹配方式");
+                mc.CellStyle = modeStyle;
+                ws1.SetColumnWidth(modeCol - 1, 10 * 256);
             }
 
             foreach (KeyValuePair<int, object[]> kv in chosen)
@@ -1183,6 +1442,7 @@ namespace MultiTool
                 int idx = (int)kv.Value[0];
                 string verdict = (string)kv.Value[1];
                 string verdictRaw = (string)kv.Value[2];
+                string mode = (string)kv.Value[3];
                 int r1 = dataStart + n;
                 int r2 = s2Rows[idx];
                 IRow dstRow = GetOrCreateRow(ws1, r1 - 1);
@@ -1211,6 +1471,13 @@ namespace MultiTool
                         rc = dstRow.CreateCell(rawCol - 1);
                     rc.SetCellValue(verdictRaw);
                 }
+                if (modeCol > 0 && mode != null)
+                {
+                    ICell mc = dstRow.GetCell(modeCol - 1);
+                    if (mc == null)
+                        mc = dstRow.CreateCell(modeCol - 1);
+                    mc.SetCellValue(mode);
+                }
             }
 
             using (FileStream fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write))
@@ -1221,7 +1488,10 @@ namespace MultiTool
             result.ElapsedSeconds = sw.Elapsed.TotalSeconds;
             if (log != null)
             {
-                log("完成：表1共 " + result.TotalS1 + " 行，匹配上 " + result.MatchedRows + " 行" +
+                string greedyPart = result.GreedyRows > 0
+                    ? "，其中贪心匹配 " + result.GreedyRows + " 行"
+                    : "";
+                log("完成：表1共 " + result.TotalS1 + " 行，匹配上 " + result.MatchedRows + " 行" + greedyPart +
                     "（容差判断 正常 " + result.NormalRows + "，违规 " + result.ViolationRows + "；" +
                     "无容差 正常 " + result.RawNormalRows + "，违规 " + result.RawViolationRows + "），" +
                     "没匹配上 " + result.UnmatchedRows + " 行（后面留空）；行数不变；" +
@@ -1242,7 +1512,10 @@ namespace MultiTool
             IRow hdr = ws1.GetRow(cfg.HeaderRow - 1);
             if (hdr == null || hdr.LastCellNum <= 0)
                 return;
-            int verdictCol = -1; // 1-based
+            int maxCol2 = SheetMaxColumn(ws2);
+            // 追加块的起始列：有时间列时用“判断结果（容差”定位，
+            // 无时间列（没有判断列）时改用第一个“匹配方式”列定位。
+            int appendStart = -1;
             for (int c = 1; c <= hdr.LastCellNum; c++)
             {
                 ICell cell = hdr.GetCell(c - 1);
@@ -1255,19 +1528,34 @@ namespace MultiTool
                     object nv = (next == null) ? null : ReadCellValue(next);
                     if (nv is string && (string)nv == "判断结果（无容差）")
                     {
-                        verdictCol = c;
+                        appendStart = c - maxCol2;
                         break;
                     }
                 }
             }
-            if (verdictCol <= 0)
-                return;
-            int maxCol2 = SheetMaxColumn(ws2);
-            int appendStart = verdictCol - maxCol2; // 1-based
+            if (appendStart < 0)
+            {
+                for (int c = 1; c <= hdr.LastCellNum; c++)
+                {
+                    ICell cell = hdr.GetCell(c - 1);
+                    if (cell == null)
+                        continue;
+                    object v = ReadCellValue(cell);
+                    if (v is string && (string)v == "匹配方式")
+                    {
+                        appendStart = c - maxCol2;
+                        break;
+                    }
+                }
+            }
             if (appendStart < 1)
                 return;
-            int lastCol = verdictCol + 1;
-            for (int r = ws1.FirstRowNum; r <= ws1.LastRowNum; r++)
+            // 追加块永远在最末尾：从起始列剥到表尾，一次清掉单块或重复跑出的多块
+            int lastCol = hdr.LastCellNum;
+            int lastRow = LastDataRow(ws1);
+            if (lastRow < 0)
+                return;
+            for (int r = ws1.FirstRowNum; r <= lastRow; r++)
             {
                 IRow row = ws1.GetRow(r);
                 if (row == null)
@@ -1402,6 +1690,128 @@ namespace MultiTool
                 }
             }
             return string.Join("\u001f", parts.ToArray());
+        }
+
+        // ---------- 贪心匹配的辅助方法 ----------
+        // 生成“从 n 个里取 k 个”的全部 bitmask（位从低到高 = 条件顺序），供逐级放宽按顺序试
+        private static IEnumerable<int> LevelMasks(int n, int k)
+        {
+            int total = 1 << n;
+            for (int mask = 0; mask < total; mask++)
+            {
+                int bits = 0;
+                for (int j = 0; j < n; j++)
+                {
+                    if ((mask & (1 << j)) != 0)
+                        bits++;
+                }
+                if (bits == k)
+                    yield return mask;
+            }
+        }
+
+        // 贪心放宽组合的表2索引：只用 keepCols 这些列拼键（cols 与 isTime 一一对齐）
+        private static Dictionary<string, List<int>> BuildRelaxedIndex(List<object[]> vals2,
+            List<int> keepCols, List<bool> keepIsTime,
+            Dictionary<object, DateTime?> dtCache, Dictionary<object, string> tkCache)
+        {
+            Dictionary<string, List<int>> index = new Dictionary<string, List<int>>();
+            for (int idx = 0; idx < vals2.Count; idx++)
+            {
+                string k = AssocKey(vals2[idx], keepCols, keepIsTime, dtCache, tkCache);
+                if (k == null)
+                    continue;
+                List<int> bucket;
+                if (!index.TryGetValue(k, out bucket))
+                {
+                    bucket = new List<int>();
+                    index[k] = bucket;
+                }
+                bucket.Add(idx);
+            }
+            return index;
+        }
+
+        // 一对分量的值是否按关联规则相等（文本：处理后的文本键相等；时间：年月日相等）
+        private static bool PairComponentEqual(object v1, object v2, bool isTime,
+            Dictionary<object, DateTime?> dtCache, Dictionary<object, string> tkCache)
+        {
+            if (isTime)
+            {
+                DateTime? d1 = GetDt(v1, dtCache);
+                DateTime? d2 = GetDt(v2, dtCache);
+                if (d1 == null || d2 == null)
+                    return false;
+                return ((DateTime)d1).Date == ((DateTime)d2).Date;
+            }
+            return GetTk(v1, tkCache) == GetTk(v2, tkCache);
+        }
+
+        // 贪心候选挑法：被放宽的对也相同的个数越多越好；再按完整时间差最小（与第一轮挑法一致）；
+        // 再取表2最前。dropped 存 pair 下标，列号从 keyPairs 取。
+        private static int PickGreedyBest(object[] row1, List<object[]> vals2, List<int> bucket,
+            List<int> dropped, List<int[]> keyPairs, List<bool> pairIsTime,
+            List<DateTime?[]> s2Times, DateTime?[] t1,
+            Dictionary<object, DateTime?> dtCache, Dictionary<object, string> tkCache,
+            double simThreshold)
+        {
+            int bestIdx = -1;
+            double bestScore = -1;
+            double bestDiff = 0;
+            bool first = true;
+            foreach (int idx in bucket)
+            {
+                // 挑法：被放宽的对，文本对按相似度计分（完全相等算 1 分）、时间对按日期相同算 1 分；
+                // 文本对相似度低于阈值直接淘汰（一个字都对不上的行不配贪心，留空）。
+                double score = 0;
+                bool ok = true;
+                foreach (int p in dropped)
+                {
+                    int c1 = keyPairs[p][0];
+                    int c2 = keyPairs[p][1];
+                    object v1 = (c1 - 1 < row1.Length) ? row1[c1 - 1] : null;
+                    object[] row2 = vals2[idx];
+                    object v2 = (c2 - 1 < row2.Length) ? row2[c2 - 1] : null;
+                    if (PairComponentEqual(v1, v2, pairIsTime[p], dtCache, tkCache))
+                        score += 1;
+                    else if (pairIsTime[p])
+                    {
+                        // 放宽的时间对：日期不同是允许的，不加分也不拦
+                    }
+                    else
+                    {
+                        double sim = TextSimilarity(v1, v2);
+                        if (sim < simThreshold)
+                        {
+                            ok = false;
+                            break;
+                        }
+                        score += sim;
+                    }
+                }
+                if (!ok)
+                    continue;
+                double diff = 0;
+                if (t1 != null && s2Times[idx] != null)
+                {
+                    for (int j = 0; j < t1.Length && j < s2Times[idx].Length; j++)
+                    {
+                        DateTime? a = t1[j];
+                        DateTime? b = s2Times[idx][j];
+                        if (a != null && b != null)
+                            diff += Math.Abs(((DateTime)a - (DateTime)b).TotalSeconds);
+                    }
+                }
+                if (first || score > bestScore + 1e-9 ||
+                    (Math.Abs(score - bestScore) <= 1e-9 && diff < bestDiff))
+                {
+                    bestIdx = idx;
+                    bestScore = score;
+                    bestDiff = diff;
+                    first = false;
+                }
+            }
+            return bestIdx;
         }
 
         private static DateTime?[] TimesOf(object[] rowvals, List<int> cols,
