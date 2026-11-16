@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """单列比对专项：只配一对文本列（姓名↔姓名），不涉及时间——
-容差填什么结果都应一致、不加任何判断列；同名多条取表2排最前的一条。"""
+容差填什么结果都应一致、不加任何判断列；同名多条取表2排最前的一条。
+v6 起结果恒多一列「匹配方式」（与 C# 版一致，无时间列时也加，值全是“全匹配”）。"""
 import os
 import sys
 
@@ -24,7 +25,10 @@ def main():
 
     def dump(path):
         ws = load_workbook(path)["登记表"]
-        assert ws.max_column == 10, ws.max_column  # 只有 5+5 列，没有判断列
+        assert ws.max_column == 11, ws.max_column  # 5+5 列 + 1 列「匹配方式」，没有判断列
+        assert ws.cell(1, 11).value == "匹配方式", ws.cell(1, 11).value
+        modes = [ws.cell(r, 11).value for r in range(2, ws.max_row + 1)]
+        assert modes.count("全匹配") == 5 and modes.count(None) == 2, modes
         return [(ws.cell(r, 1).value, ws.cell(r, 6).value) for r in range(2, ws.max_row + 1)]
 
     rows = dump(outs[0])

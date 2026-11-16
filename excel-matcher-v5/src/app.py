@@ -3,6 +3,7 @@
 Excel 双表比对工具 V5 —— 界面
 关联：文本精准相等 + 日期只取年月日；判断：按两表时间先后+容差出「判断结果」列（正常/违规）。
 支持两种模式：单个文件 / 文件夹批量（同一套配置逐个处理，结果放进「匹配结果」子文件夹）。
+贪心：每对对比列后可勾「贪心」，第二轮放宽已勾的对；相似度阈值默认 90%，填 0 不卡名字。
 """
 import os
 import sys
@@ -35,6 +36,7 @@ class App(tk.Tk):
         self.sheet2_var = tk.StringVar()
         self.time_value_var = tk.StringVar(value="10")
         self.time_unit_var = tk.StringVar(value="秒")
+        self.greedy_threshold_var = tk.StringVar(value="90")   # 贪心相似度阈值（%），默认 90；填 0 不卡名字
         self._col_maps = {"s1": {}, "s2": {}}
         self._headers = {"s1": [], "s2": []}
         self._structure_path = ""   # 用哪个文件来读工作表/表头（批量时=文件夹里的第一个文件）
@@ -85,12 +87,17 @@ class App(tk.Tk):
                      values=["秒", "分钟", "小时", "天"]).pack(side="left")
         ttk.Label(tframe, text="判断规则：表2时间 <= 表1时间+容差 为【正常】，晚于它为【违规】；数值可带小数").pack(side="left", padx=6)
 
+        gframe = ttk.Frame(frm); gframe.grid(row=11, column=0, columnspan=3, sticky="w", **pad)
+        ttk.Label(gframe, text="贪心相似度阈值：").pack(side="left", padx=8)
+        ttk.Entry(gframe, textvariable=self.greedy_threshold_var, width=6).pack(side="left")
+        ttk.Label(gframe, text="%（默认 90，填 0 不卡名字；只对勾了贪心的文本对有效；三对全勾时贪心不跑，至少留一对当锚）").pack(side="left", padx=6)
+
         self.btn_run = ttk.Button(frm, text="开始比对", command=self._run)
-        self.btn_run.grid(row=11, column=0, columnspan=3, pady=10)
+        self.btn_run.grid(row=12, column=0, columnspan=3, pady=10)
         self.bar = ttk.Progressbar(frm, mode="determinate", length=700)
-        self.bar.grid(row=12, column=0, columnspan=3, **pad)
+        self.bar.grid(row=13, column=0, columnspan=3, **pad)
         self.log_box = tk.Text(frm, height=8, width=94, state="disabled")
-        self.log_box.grid(row=13, column=0, columnspan=3, **pad)
+        self.log_box.grid(row=14, column=0, columnspan=3, **pad)
         frm.columnconfigure(1, weight=1)
 
     # ---------- 列对增删 ----------
@@ -104,7 +111,9 @@ class App(tk.Tk):
         ttk.Label(row_frame, text="↔  表2列").pack(side="left")
         cb2 = ttk.Combobox(row_frame, textvariable=v2, state="readonly", width=30, values=self._headers["s2"])
         cb2.pack(side="left", padx=4)
-        item = {"frame": row_frame, "v1": v1, "v2": v2, "cb1": cb1, "cb2": cb2}
+        gvar = tk.BooleanVar(value=False)
+        ttk.Checkbutton(row_frame, text="贪心", variable=gvar).pack(side="left", padx=4)
+        item = {"frame": row_frame, "v1": v1, "v2": v2, "cb1": cb1, "cb2": cb2, "greedy": gvar}
         ttk.Button(row_frame, text="删除", width=6,
                    command=lambda it=item: self._remove_pair(it)).pack(side="left", padx=4)
         self.pair_rows.append(item)
@@ -212,10 +221,22 @@ class App(tk.Tk):
             messagebox.showwarning("提示", "判断容差请填一个不小于 0 的数字（可带小数，如 1.5）")
             return None
         try:
+            thr_pct = float(self.greedy_threshold_var.get().strip())
+            if not (0 <= thr_pct <= 100):
+                raise ValueError
+        except (ValueError, AttributeError):
+            messagebox.showwarning("提示", "贪心相似度阈值请填 0–100 的数字（默认 90，填 0 不卡名字）")
+            return None
+        try:
             pairs = [(self._col_maps["s1"][it["v1"].get()], self._col_maps["s2"][it["v2"].get()])
                      for it in self.pair_rows]
+            key_greedy = [bool(it["greedy"].get()) for it in self.pair_rows]
+            if key_greedy and all(key_greedy):
+                messagebox.showwarning("提示", "贪心全勾了：至少留一对不勾当锚，全勾时第二轮贪心不跑、只做全匹配")
             return MatchConfig(sheet1=self.sheet1_var.get(), sheet2=self.sheet2_var.get(),
-                               key_pairs=pairs, time_value=time_value,
+                               key_pairs=pairs, key_greedy=key_greedy,
+                               greedy_sim_threshold=thr_pct / 100.0,
+                               time_value=time_value,
                                time_unit=self.time_unit_var.get())
         except Exception:
             messagebox.showwarning("提示", "请把两个工作表和每一对对比列都选好")
@@ -249,8 +270,11 @@ class App(tk.Tk):
                 res = run_match(path, out_path, cfg,
                                 log=lambda m: self.after(0, self._log, m),
                                 progress=progress)
+                greedy_line = (f"其中贪心 {res.greedy_rows} 行（结果里「匹配方式」列有标注）\n"
+                               if res.greedy_rows else "")
                 msg = (f"比对完成！用时 {humanize_duration(res.elapsed_seconds)}\n\n表1共 {res.total_s1} 行（行数不变）\n"
                        f"匹配上 {res.matched_rows} 行\n"
+                       f"{greedy_line}"
                        f"容差判断：正常 {res.normal_rows} / 违规 {res.violation_rows}\n"
                        f"无容差判断：正常 {res.raw_normal_rows} / 违规 {res.raw_violation_rows}\n"
                        f"没匹配上 {res.unmatched_rows} 行（后面留空）\n\n结果文件：\n{out_path}")
@@ -278,12 +302,13 @@ class App(tk.Tk):
                 ok = [r for r in records if r["ok"]]
                 bad = [r for r in records if not r["ok"]]
                 tot_m = sum(r["result"].matched_rows for r in ok)
+                tot_g = sum(r["result"].greedy_rows for r in ok)
                 tot_n = sum(r["result"].normal_rows for r in ok)
                 tot_v = sum(r["result"].violation_rows for r in ok)
                 tot_t = sum(r.get("elapsed", 0) for r in records)
                 msg = (f"批量处理完成！总用时 {humanize_duration(tot_t)}（每个文件的用时见下方日志）\n\n"
                        f"共 {len(records)} 个文件：成功 {len(ok)} 个，失败 {len(bad)} 个\n"
-                       f"成功文件合计匹配 {tot_m} 行（容差判断 正常 {tot_n} / 违规 {tot_v}）\n\n结果文件夹：\n{out_dir}")
+                       f"成功文件合计匹配 {tot_m} 行（其中贪心 {tot_g} 行，容差判断 正常 {tot_n} / 违规 {tot_v}）\n\n结果文件夹：\n{out_dir}")
                 if bad:
                     msg += "\n\n失败文件（详情见下方日志）：" + "、".join(r["file"] for r in bad)
                 self.after(0, lambda: messagebox.showinfo("批量完成", msg))

@@ -82,9 +82,10 @@ def main():
 
     wb = load_workbook(OUT)
     ws = wb["登记表"]
-    assert ws.max_row == 8 and ws.max_column == 12, (ws.max_row, ws.max_column)  # 行数不变；5+5+两列判断
+    assert ws.max_row == 8 and ws.max_column == 13, (ws.max_row, ws.max_column)  # 行数不变；5+5+两列判断+1列匹配方式
     assert ws.cell(1, 11).value == "判断结果（容差10秒）", ws.cell(1, 11).value
     assert ws.cell(1, 12).value == "判断结果（无容差）", ws.cell(1, 12).value
+    assert ws.cell(1, 13).value == "匹配方式", ws.cell(1, 13).value
     # 张三：正常，格式原样
     r = row_of(ws, "张三")
     assert ws.cell(r, 6).value == "D001" and ws.cell(r, 11).value == "正常" and ws.cell(r, 12).value == "正常"
@@ -99,10 +100,10 @@ def main():
     # 周八：+25秒 > 10秒 -> 违规（但关联成功、数据照常加上）
     r = row_of(ws, "周八")
     assert ws.cell(r, 6).value == "D006" and ws.cell(r, 11).value == "违规" and ws.cell(r, 12).value == "违规"
-    # 没关联上的：追加区和判断列全空
+    # 没关联上的：追加区、判断列和匹配方式列全空
     for name in ("李小明", "孙七", "陈九"):
         r = row_of(ws, name)
-        assert all(ws.cell(r, c).value is None for c in range(6, 13)), name
+        assert all(ws.cell(r, c).value is None for c in range(6, 14)), name
     print("主场景（阀值10秒） 通过 ✅")
 
     # 阀值改 5 秒：张三(+8)、王五(+9) 变违规，赵六(+4) 仍正常，周八仍违规
@@ -134,12 +135,14 @@ def main():
     assert o.cell(4, 3).value is None  # 丙没关联上
     print("边界（等于阀值/表2更早/跨天不关联） 通过 ✅")
 
-    # 只用姓名一对列（没有时间列）：不加判断结果列，按名字关联（陈九也能中）
+    # 只用姓名一对列（没有时间列）：不加判断结果列，按名字关联（陈九也能中）；
+    # 但「匹配方式」列照样加在追加数据后
     res = run_match(SRC, "/tmp/v5_nameonly.xlsx",
                     MatchConfig(sheet1="登记表", sheet2="消费记录", key_pairs=[(1, 4)]), log=QUIET)
     assert res.matched_rows == 5, res
     ws = load_workbook("/tmp/v5_nameonly.xlsx")["登记表"]
-    assert ws.max_column == 10, ws.max_column
+    assert ws.max_column == 11, ws.max_column
+    assert ws.cell(1, 11).value == "匹配方式", ws.cell(1, 11).value
     print("无时间列不加判断列 通过 ✅")
     print("\nV5 全部测试通过 ✅")
 
