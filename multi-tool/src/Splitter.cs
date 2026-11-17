@@ -14,6 +14,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using NPOI.SS.UserModel;
@@ -21,6 +22,179 @@ using NPOI.XSSF.UserModel;
 
 namespace MultiTool
 {
+    // ============================================================
+    // CSV 读入（给拆表用）：编码探测 + 极简 CSV 解析 + 单元格嗅探。
+    // 解析器与取数导出工具同款（引号字段内含逗号、换行、双写引号 "" 都能处理）；
+    // 单元格规则与导出工具一致：超 15 位纯数字、带前导零的编号、E 形式的编号按文本写，
+    // 其余能解析成数字的写数字，否则写文本（日期不嗅探，留文本）。
+    // ============================================================
+    public static class CsvUtil
+    {
+        public static bool IsCsv(string path)
+        {
+            return string.Equals(Path.GetExtension(path), ".csv", StringComparison.OrdinalIgnoreCase);
+        }
+
+        // 编码探测：BOM 优先；无 BOM 时先按严格 UTF-8 试解前 64KB，失败则用 GBK
+        // （本机 mono 没有 GBK 码表时会回落到 UTF-8；用户 Windows 上 .NET 自带 GBK）。
+        public static Encoding DetectEncoding(string path)
+        {
+            byte[] head;
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read))
+            {
+                head = new byte[Math.Min(65536, (int)fs.Length)];
+                int n = fs.Read(head, 0, head.Length);
+                if (n < head.Length) Array.Resize(ref head, n);
+            }
+            if (head.Length >= 3 && head[0] == 0xEF && head[1] == 0xBB && head[2] == 0xBF)
+                return Encoding.UTF8;
+            if (head.Length >= 2 && head[0] == 0xFF && head[1] == 0xFE)
+                return Encoding.Unicode;
+            if (head.Length >= 2 && head[0] == 0xFE && head[1] == 0xFF)
+                return Encoding.BigEndianUnicode;
+            try
+            {
+                new UTF8Encoding(false, true).GetString(head);
+                return Encoding.UTF8;
+            }
+            catch
+            {
+                try { return Encoding.GetEncoding("GBK"); }
+                catch { return Encoding.UTF8; }
+            }
+        }
+
+        // 极简 CSV 解析器：支持引号字段（内含逗号、换行、双写引号 ""）。
+        public sealed class CsvReader : IDisposable
+        {
+            private readonly StreamReader sr;
+            public CsvReader(StreamReader sr) { this.sr = sr; }
+            public void Dispose() { sr.Dispose(); }
+
+            // 读一条记录；到文件尾返回 null。
+            public string[] ReadRecord()
+            {
+                List<string> fields = new List<string>();
+                System.Text.StringBuilder cur = new System.Text.StringBuilder();
+                bool inQuotes = false;
+                bool fieldStart = true; // 刚开始一个字段（只有这时 " 才表示引号字段开始）
+                bool anyData = false;
+                while (true)
+                {
+                    int ch = sr.Read();
+                    if (ch < 0)
+                    {
+                        if (!anyData && fields.Count == 0 && cur.Length == 0) return null;
+                        fields.Add(cur.ToString());
+                        return fields.ToArray();
+                    }
+                    anyData = true;
+                    char c = (char)ch;
+                    if (inQuotes)
+                    {
+                        if (c == '"')
+                        {
+                            if (sr.Peek() == '"') { sr.Read(); cur.Append('"'); }
+                            else inQuotes = false;
+                        }
+                        else cur.Append(c);
+                    }
+                    else
+                    {
+                        if (c == '"' && fieldStart && cur.Length == 0)
+                        {
+                            inQuotes = true;
+                            fieldStart = false;
+                        }
+                        else if (c == ',')
+                        {
+                            fields.Add(cur.ToString());
+                            cur.Length = 0;
+                            fieldStart = true;
+                        }
+                        else if (c == '\r')
+                        {
+                            if (sr.Peek() == '\n') sr.Read();
+                            fields.Add(cur.ToString());
+                            return fields.ToArray();
+                        }
+                        else if (c == '\n')
+                        {
+                            fields.Add(cur.ToString());
+                            return fields.ToArray();
+                        }
+                        else
+                        {
+                            cur.Append(c);
+                            fieldStart = false;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 读 CSV 表头（第一行）
+        public static string[] ReadCsvHeaders(string csvPath)
+        {
+            using (StreamReader sr = new StreamReader(csvPath, DetectEncoding(csvPath), false))
+            using (CsvReader reader = new CsvReader(sr))
+            {
+                return reader.ReadRecord();
+            }
+        }
+
+        // 单元格嗅探：空 -> null；长数字/前导零/E 形式 -> 文本；能解析成数字 -> double；否则文本。
+        public static object SniffValue(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return null;
+            if (IsLongDigit(s) || IsLeadingZeroDigit(s) || ContainsE(s)) return s;
+            double d;
+            if (double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) return d;
+            return s;
+        }
+
+        private static bool IsLongDigit(string s)
+        {
+            int i = 0;
+            if (s[0] == '-') i = 1;
+            if (i >= s.Length) return false;
+            int digits = 0;
+            for (; i < s.Length; i++)
+            {
+                if (s[i] < '0' || s[i] > '9') return false;
+                digits++;
+            }
+            return digits > 15;
+        }
+
+        private static bool IsLeadingZeroDigit(string s)
+        {
+            if (s.Length <= 1) return false;
+            if (s[0] != '0') return false;
+            for (int i = 0; i < s.Length; i++)
+            {
+                if (s[i] < '0' || s[i] > '9') return false;
+            }
+            return true;
+        }
+
+        private static bool ContainsE(string s)
+        {
+            // 形如 1E5、2.5E-3 的科学计数法写法：在导出数据里多半是编号，按文本保留。
+            int e = s.IndexOf('e');
+            if (e < 0) e = s.IndexOf('E');
+            if (e <= 0 || e >= s.Length - 1) return false;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (i == e) continue;
+                if ((c >= '0' && c <= '9') || c == '.' || c == '+' || c == '-') continue;
+                return false;
+            }
+            return true;
+        }
+    }
+
     // ============================================================
     // 拆表引擎（与界面无关，可直接调）
     // ============================================================
@@ -99,13 +273,18 @@ namespace MultiTool
             return name;
         }
 
-        // 把一组行写进一张表：表头 + 数据行，值按原类型，列宽照原表。
-        private static void WriteGroupSheet(IWorkbook wb, ISheet srcSheet, ISheet dstSheet,
+        // 把一组行写进一张表：表头 + 数据行，值按原类型，列宽照原表（CSV 输入没有原表列宽时用默认宽度）。
+        private static void WriteGroupSheet(IWorkbook wb, int[] colWidths, ISheet dstSheet,
             List<object> headers, List<List<object>> rows, int maxCol, ICellStyle dateStyle)
         {
             for (int c = 0; c < maxCol; c++)
             {
-                try { dstSheet.SetColumnWidth(c, srcSheet.GetColumnWidth(c)); } catch { }
+                try
+                {
+                    if (colWidths != null) dstSheet.SetColumnWidth(c, colWidths[c]);
+                    else dstSheet.SetColumnWidth(c, 15 * 256);
+                }
+                catch { }
             }
             IRow hr = dstSheet.CreateRow(0);
             for (int c = 0; c < headers.Count; c++)
@@ -122,7 +301,6 @@ namespace MultiTool
         public static SplitResult Split(string inputPath, string sheetName, int indexCol1Based,
             bool multiFile, Action<string> log, Action<int, int> progress)
         {
-            Stopwatch sw = Stopwatch.StartNew();
             IWorkbook wb = ExcelMatcher.LoadWorkbookPublic(inputPath);
             ISheet sheet = wb.GetSheet(sheetName);
             if (sheet == null) throw new Exception("找不到工作表「" + sheetName + "」");
@@ -138,22 +316,89 @@ namespace MultiTool
             for (int c = 0; c < maxCol; c++)
                 headers.Add(hdrRow == null ? null : ExcelMatcher.ReadCellValue(hdrRow.GetCell(c)));
 
+            int[] colWidths = new int[maxCol];
+            for (int c = 0; c < maxCol; c++)
+            {
+                try { colWidths[c] = sheet.GetColumnWidth(c); } catch { colWidths[c] = 15 * 256; }
+            }
+
+            string baseName = Path.GetFileNameWithoutExtension(inputPath);
+            string dir = Path.GetDirectoryName(inputPath) ?? ".";
+            return SplitCore(headers, ReadSheetRows(sheet, lastRow, maxCol),
+                indexCol1Based, multiFile, baseName, dir, colWidths, lastRow - 1, log, progress);
+        }
+
+        // CSV 拆表：流式读 CSV（不先全读进内存），按索引列分组，输出 xlsx（与 Excel 拆表同规则）。
+        public static SplitResult SplitCsv(string csvPath, int indexCol1Based,
+            bool multiFile, Action<string> log, Action<int, int> progress)
+        {
+            Encoding enc = CsvUtil.DetectEncoding(csvPath);
+            using (StreamReader sr = new StreamReader(csvPath, enc, false))
+            using (CsvUtil.CsvReader reader = new CsvUtil.CsvReader(sr))
+            {
+                string[] headerFields = reader.ReadRecord();
+                if (headerFields == null || headerFields.Length == 0)
+                    throw new Exception("CSV 是空的（读不到表头）");
+                List<object> headers = new List<object>();
+                foreach (string h in headerFields) headers.Add(h);
+                if (log != null)
+                    log("CSV 编码：" + enc.WebName + "，共 " + headers.Count + " 列");
+
+                string baseName = Path.GetFileNameWithoutExtension(csvPath);
+                string dir = Path.GetDirectoryName(csvPath) ?? ".";
+                return SplitCore(headers, ReadCsvRows(reader), indexCol1Based,
+                    multiFile, baseName, dir, null, -1, log, progress);
+            }
+        }
+
+        // 从工作表逐行读值（惰性枚举，表头行不含在内）
+        private static IEnumerable<List<object>> ReadSheetRows(ISheet sheet, int lastRow, int maxCol)
+        {
+            for (int r = 1; r <= lastRow; r++)
+            {
+                IRow row = sheet.GetRow(r);
+                List<object> vals = new List<object>();
+                for (int c = 0; c < maxCol; c++)
+                    vals.Add(row == null ? null : ExcelMatcher.ReadCellValue(row.GetCell(c)));
+                yield return vals;
+            }
+        }
+
+        // 从 CSV 逐行读值（惰性枚举）：字段按规则嗅探成 string / double。
+        private static IEnumerable<List<object>> ReadCsvRows(CsvUtil.CsvReader reader)
+        {
+            string[] fields;
+            while ((fields = reader.ReadRecord()) != null)
+            {
+                List<object> vals = new List<object>();
+                foreach (string f in fields) vals.Add(CsvUtil.SniffValue(f));
+                yield return vals;
+            }
+        }
+
+        // 核心：表头 + 数据行 -> 按索引列分组 -> 写出（单文件多表 / 多文件）。
+        // rows 是惰性枚举（Excel 逐行读表、CSV 流式解析），分组时逐行消费。
+        // totalRows 已知时传行数（进度条按百分比走），未知时传 -1（进度条不定模式）。
+        private static SplitResult SplitCore(List<object> headers, IEnumerable<List<object>> rows,
+            int indexCol1Based, bool multiFile, string baseName, string dir, int[] colWidths,
+            int totalRows, Action<string> log, Action<int, int> progress)
+        {
+            Stopwatch sw = Stopwatch.StartNew();
+            int maxCol = headers.Count;
+
             // 读数据行，按索引列分组（保持首次出现顺序）
             List<string> order = new List<string>();
             Dictionary<string, List<List<object>>> groups = new Dictionary<string, List<List<object>>>();
             Dictionary<string, string> displayOf = new Dictionary<string, string>();
             int emptyRows = 0;
             int idx0 = indexCol1Based - 1;
-            for (int r = 1; r <= lastRow; r++)
+            int processed = 0;
+            foreach (List<object> vals in rows)
             {
-                IRow row = sheet.GetRow(r);
-                List<object> vals = new List<object>();
                 bool allEmpty = true;
-                for (int c = 0; c < maxCol; c++)
+                foreach (object v in vals)
                 {
-                    object v = row == null ? null : ExcelMatcher.ReadCellValue(row.GetCell(c));
-                    vals.Add(v);
-                    if (v != null && !(v is string && ((string)v).Trim().Length == 0)) allEmpty = false;
+                    if (v != null && !(v is string && ((string)v).Trim().Length == 0)) { allEmpty = false; break; }
                 }
                 if (allEmpty) { emptyRows++; continue; }
                 object keyCell = idx0 < vals.Count ? vals[idx0] : null;
@@ -165,11 +410,11 @@ namespace MultiTool
                     displayOf[key] = key;
                 }
                 groups[key].Add(vals);
-                if (progress != null && (r % 200 == 0 || r == lastRow)) progress(r - 1, lastRow - 1);
+                processed++;
+                if (progress != null && processed % 200 == 0) progress(processed, totalRows);
             }
+            if (progress != null) progress(processed, totalRows);
 
-            string baseName = Path.GetFileNameWithoutExtension(inputPath);
-            string dir = Path.GetDirectoryName(inputPath) ?? ".";
             SplitResult res = new SplitResult();
             res.EmptyRows = emptyRows;
 
@@ -184,7 +429,7 @@ namespace MultiTool
                 {
                     string sheetName2 = SafeSheetName(displayOf[key], used);
                     ISheet dst = outWb.CreateSheet(sheetName2);
-                    WriteGroupSheet(outWb, sheet, dst, headers, groups[key], maxCol, dateStyle);
+                    WriteGroupSheet(outWb, colWidths, dst, headers, groups[key], maxCol, dateStyle);
                     res.GroupNames.Add(sheetName2);
                     res.GroupRows.Add(groups[key].Count);
                     res.TotalRows += groups[key].Count;
@@ -207,7 +452,7 @@ namespace MultiTool
                     ICellStyle dateStyle = outWb.CreateCellStyle();
                     dateStyle.DataFormat = outWb.CreateDataFormat().GetFormat("yyyy-mm-dd h:mm:ss");
                     ISheet dst = outWb.CreateSheet(sheetName2);
-                    WriteGroupSheet(outWb, sheet, dst, headers, groups[key], maxCol, dateStyle);
+                    WriteGroupSheet(outWb, colWidths, dst, headers, groups[key], maxCol, dateStyle);
                     string fileName = SafeFileName(displayOf[key]) + ".xlsx";
                     // 文件名重名（不同值处理后同名）时加后缀
                     string fp = Path.Combine(outDir, fileName);
@@ -257,9 +502,9 @@ namespace MultiTool
         public void BuildSplitPage(TabPage page)
         {
             Label lb1 = new Label();
-            lb1.Text = "1）选择要拆分的 Excel 文件：";
+            lb1.Text = "1）选择要拆分的文件（Excel 或 CSV）：";
             lb1.Location = new Point(16, 16);
-            lb1.Size = new Size(220, 20);
+            lb1.Size = new Size(280, 20);
             lb1.Font = new Font(lb1.Font, FontStyle.Bold);
             page.Controls.Add(lb1);
 
@@ -379,7 +624,13 @@ namespace MultiTool
                 bar.Invoke(new Action<int, int>(SetProgress), cur, total);
                 return;
             }
-            if (total <= 0) { bar.Value = 0; return; }
+            if (total <= 0)
+            {
+                // CSV 总行数事先不知道，用不定模式（滚动条）
+                bar.Style = ProgressBarStyle.Marquee;
+                return;
+            }
+            bar.Style = ProgressBarStyle.Continuous;
             bar.Value = Math.Min(100, cur * 100 / total);
         }
 
@@ -387,8 +638,8 @@ namespace MultiTool
         {
             using (OpenFileDialog dlg = new OpenFileDialog())
             {
-                dlg.Filter = "Excel 文件|*.xls;*.xlsx|所有文件|*.*";
-                dlg.Title = "选择要拆分的 Excel 文件";
+                dlg.Filter = "Excel 文件|*.xls;*.xlsx|CSV 文件|*.csv|所有文件|*.*";
+                dlg.Title = "选择要拆分的文件";
                 if (dlg.ShowDialog() != DialogResult.OK) return;
                 txtPath.Text = dlg.FileName;
                 cachedPath = dlg.FileName;
@@ -402,6 +653,13 @@ namespace MultiTool
             cbIndex.Items.Clear();
             try
             {
+                if (CsvUtil.IsCsv(cachedPath))
+                {
+                    // CSV 没有工作表，只有一张数据
+                    cbSheet.Items.Add("CSV 数据");
+                    cbSheet.SelectedIndex = 0;
+                    return;
+                }
                 List<string> names = ExcelMatcher.ReadSheetNames(cachedPath);
                 foreach (string n in names) cbSheet.Items.Add(n);
                 if (cbSheet.Items.Count > 0) cbSheet.SelectedIndex = 0;
@@ -418,7 +676,17 @@ namespace MultiTool
             if (cbSheet.SelectedItem == null) return;
             try
             {
-                List<object> headers = ExcelMatcher.ReadHeaders(cachedPath, cbSheet.SelectedItem.ToString(), 1);
+                List<object> headers;
+                if (CsvUtil.IsCsv(cachedPath))
+                {
+                    string[] h = CsvUtil.ReadCsvHeaders(cachedPath);
+                    headers = new List<object>();
+                    if (h != null) foreach (string s in h) headers.Add(s);
+                }
+                else
+                {
+                    headers = ExcelMatcher.ReadHeaders(cachedPath, cbSheet.SelectedItem.ToString(), 1);
+                }
                 for (int i = 0; i < headers.Count; i++)
                 {
                     string h = headers[i] == null ? "" : headers[i].ToString().Trim();
@@ -437,7 +705,7 @@ namespace MultiTool
         {
             if (string.IsNullOrEmpty(cachedPath) || !File.Exists(cachedPath))
             {
-                MessageBox.Show("请先选择要拆分的 Excel 文件。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("请先选择要拆分的文件。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
             if (cbSheet.SelectedItem == null || cbIndex.SelectedIndex < 0)
@@ -449,19 +717,33 @@ namespace MultiTool
             string sheet = cbSheet.SelectedItem.ToString();
             int indexCol = cbIndex.SelectedIndex + 1;
             bool multi = rbMulti.Checked;
+            bool isCsv = CsvUtil.IsCsv(path);
             btnRun.Enabled = false;
+            bar.Style = ProgressBarStyle.Continuous;
             bar.Value = 0;
-            Log("开始拆表：" + Path.GetFileName(path) + "，工作表「" + sheet + "」，索引列 "
+            Log("开始拆表：" + Path.GetFileName(path) + "，"
+                + (isCsv ? "CSV 文件" : "工作表「" + sheet + "」") + "，索引列 "
                 + ExcelMatcher.ColumnLetter(indexCol) + "，方式：" + (multi ? "多个文件" : "一个文件多个表"));
             new Thread(delegate ()
             {
                 try
                 {
-                    ExcelSplitter.SplitResult res = ExcelSplitter.Split(path, sheet, indexCol, multi,
-                        delegate (string m) { Log(m); },
-                        delegate (int cur, int total) { SetProgress(cur, total); });
+                    ExcelSplitter.SplitResult res;
+                    if (isCsv)
+                    {
+                        res = ExcelSplitter.SplitCsv(path, indexCol, multi,
+                            delegate (string m) { Log(m); },
+                            delegate (int cur, int total) { SetProgress(cur, total); });
+                    }
+                    else
+                    {
+                        res = ExcelSplitter.Split(path, sheet, indexCol, multi,
+                            delegate (string m) { Log(m); },
+                            delegate (int cur, int total) { SetProgress(cur, total); });
+                    }
                     txtLog.Invoke(new Action(delegate ()
                     {
+                        bar.Style = ProgressBarStyle.Continuous;
                         bar.Value = 100;
                         btnRun.Enabled = true;
                         string msg = "拆表完成：共 " + res.TotalRows + " 行，拆成 " + res.GroupCount
@@ -473,6 +755,7 @@ namespace MultiTool
                 {
                     txtLog.Invoke(new Action(delegate ()
                     {
+                        bar.Style = ProgressBarStyle.Continuous;
                         bar.Value = 0;
                         btnRun.Enabled = true;
                         Log("拆表失败：" + ex.Message);

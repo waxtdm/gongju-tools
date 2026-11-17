@@ -60,7 +60,7 @@ public class MainForm: Form
 {
 // 版本标识（窗口左上角唯一来源）：下次打包只改这一个常量，
 // 只显示在标题栏一行（“多功能工具 vX”），不再另占一行版本条。
-public const string VERSION = "v7-test";
+public const string VERSION = "v9";
 // ---------- Excel 页控件 ----------
 private RadioButton rbSingle;
 private RadioButton rbFolder;
@@ -112,11 +112,13 @@ Controls.Add(tabs);
 TabPage pgExcel = new TabPage("Excel比对");
 TabPage pgSplit = new TabPage("图片分切");
 TabPage pgMerge = new TabPage("图片合并");
-TabPage pgSplitExcel = new TabPage("Excel拆表");
+TabPage pgSplitExcel = new TabPage("Excel/CSV拆表");
+TabPage pgFileFind = new TabPage("文件查找");
 tabs.TabPages.Add(pgExcel);
 tabs.TabPages.Add(pgSplit);
 tabs.TabPages.Add(pgMerge);
 tabs.TabPages.Add(pgSplitExcel);
+tabs.TabPages.Add(pgFileFind);
 
 BuildExcelPage(pgExcel);
 ImageToolPages img = new ImageToolPages();
@@ -124,6 +126,8 @@ img.BuildSplitPage(pgSplit);
 img.BuildMergePage(pgMerge);
 SplitToolPage split = new SplitToolPage();
 split.BuildSplitPage(pgSplitExcel);
+FileFinderPage find = new FileFinderPage();
+find.BuildFileFinderPage(pgFileFind);
 
 AddPair();
 AddPair();
