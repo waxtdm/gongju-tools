@@ -9,7 +9,9 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Net;
 using System.Reflection;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using NPOI.SS.UserModel;
@@ -21,6 +23,9 @@ static class Program
 [STAThread]
 static void Main()
 {
+// GitHub 只认 TLS 1.2+，先强制上（Muse 工具同款写法）
+try { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | SecurityProtocolType.Tls11 | SecurityProtocolType.Tls; }
+catch { try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)0xC00; } catch { } }
 // NPOI 的 dll 内嵌在 EXE 资源里：缺哪个就从自身资源里解出来加载
 AppDomain.CurrentDomain.AssemblyResolve += ResolveEmbeddedAssembly;
 Application.EnableVisualStyles();
@@ -60,7 +65,7 @@ public class MainForm: Form
 {
 // 版本标识（窗口左上角唯一来源）：下次打包只改这一个常量，
 // 只显示在标题栏一行（“多功能工具 vX”），不再另占一行版本条。
-public const string VERSION = "v9";
+public const string VERSION = "v11-test4";
 // ---------- Excel 页控件 ----------
 private RadioButton rbSingle;
 private RadioButton rbFolder;
@@ -69,13 +74,14 @@ private ComboBox cbSheet1;
 private ComboBox cbSheet2;
 private Panel pairsPanel;
 private List<PairRow> pairRows = new List<PairRow>();
-private TextBox txtTolValue;
+private Panel tolPanel;
+private List<TolRow> tolRows = new List<TolRow>();
 private TextBox txtGreedySim;
-private ComboBox cbTolUnit;
 private Button btnRun;
 private Button btnReset;
 private ProgressBar bar;
 private TextBox txtLog;
+private DbExportPage dbExportPage;
 private string structurePath = ""; // 用哪个文件来读工作表/表头（批量时=文件夹里的第一个文件）
 private IWorkbook cachedWb = null; // 单文件模式下已加载好的工作簿：选表/表头走流式读不占它，
 private string cachedPath = "";    // 开始比对时只加载一次，换容差重跑直接复用，换文件时释放
@@ -97,12 +103,24 @@ public string V2 { get { return Cb2.Text;}}
 public bool Greedy { get { return CbGreedy != null && CbGreedy.Checked;}}
 }
 
+private class TolRow
+{
+public Panel Frame;
+public Label Title;
+public TextBox TxtValue;
+public ComboBox CbUnit;
+}
+
 public MainForm()
 {
+// 数据目录（同名文件夹）先建好：导出页的 PY 与 config.ini、更新记录都放里面
+DataDir();
+Updater.CleanupStaleUpdates();
 Text = "多功能工具 " + VERSION;
-ClientSize = new Size(880, 700);
-FormBorderStyle = FormBorderStyle.FixedSingle;
-MaximizeBox = false;
+ClientSize = new Size(880, 780);
+FormBorderStyle = FormBorderStyle.Sizable;
+MaximizeBox = true;
+MinimumSize = new Size(920, 760);
 StartPosition = FormStartPosition.CenterScreen;
 
 TabControl tabs = new TabControl();
@@ -114,11 +132,13 @@ TabPage pgSplit = new TabPage("图片分切");
 TabPage pgMerge = new TabPage("图片合并");
 TabPage pgSplitExcel = new TabPage("Excel/CSV拆表");
 TabPage pgFileFind = new TabPage("文件查找");
+TabPage pgDbExport = new TabPage("SQL数据导出 \u25BC");
 tabs.TabPages.Add(pgExcel);
 tabs.TabPages.Add(pgSplit);
 tabs.TabPages.Add(pgMerge);
 tabs.TabPages.Add(pgSplitExcel);
 tabs.TabPages.Add(pgFileFind);
+tabs.TabPages.Add(pgDbExport);
 
 BuildExcelPage(pgExcel);
 ImageToolPages img = new ImageToolPages();
@@ -128,9 +148,146 @@ SplitToolPage split = new SplitToolPage();
 split.BuildSplitPage(pgSplitExcel);
 FileFinderPage find = new FileFinderPage();
 find.BuildFileFinderPage(pgFileFind);
+dbExportPage = new DbExportPage();
+dbExportPage.BuildExportPage(pgDbExport);
+this.FormClosing += delegate { if (dbExportPage != null) dbExportPage.OnMainFormClosing(); };
 
 AddPair();
 AddPair();
+AddTolRow();
+
+// 自动更新：每天首次启动时静默查一次；运行期间每 6 小时再查一次
+this.Shown += delegate { CheckUpdate(false); };
+System.Windows.Forms.Timer updateTimer = new System.Windows.Forms.Timer();
+updateTimer.Interval = 6 * 60 * 60 * 1000;
+updateTimer.Tick += delegate { CheckUpdate(false, true); };
+updateTimer.Start();
+}
+
+// EXE 同名文件夹：打开 EXE 时在 EXE 根目录下建一个与 EXE 同名的文件夹，
+// 工具自己生成的文件（PY 脚本、config.ini、update.ini）都放进去，不再散落在 EXE 旁边。
+// EXE 已经在同名文件夹里时不再套一层，直接用所在目录。
+// 注意：正在运行的 EXE 自身 Windows 不让移动，所以 EXE 本人留在原地，只收生成的文件。
+public static string DataDir()
+{
+    try
+    {
+        string exePath = Application.ExecutablePath;
+        string appDir = Path.GetDirectoryName(exePath);
+        string baseName = Path.GetFileNameWithoutExtension(exePath);
+        if (string.IsNullOrEmpty(appDir) || string.IsNullOrEmpty(baseName)) return AppDomain.CurrentDomain.BaseDirectory;
+        if (string.Compare(Path.GetFileName(appDir), baseName, StringComparison.OrdinalIgnoreCase) == 0) return appDir;
+        string dir = Path.Combine(appDir, baseName);
+        Directory.CreateDirectory(dir);
+        try
+        {
+            foreach (string name in new string[] { "拉取机构v2_EXE版.py", "config.ini" })
+            {
+                string src = Path.Combine(appDir, name);
+                string dst = Path.Combine(dir, name);
+                if (File.Exists(src) && !File.Exists(dst)) File.Move(src, dst);
+            }
+        }
+        catch { }
+        return dir;
+    }
+    catch { return AppDomain.CurrentDomain.BaseDirectory; }
+}
+
+// ============================================================
+// 自动更新（和 Muse 工具同款节奏）
+// ============================================================
+bool _updateCheckRunning = false;
+
+void CheckUpdate(bool manual) { CheckUpdate(manual, false); }
+
+void CheckUpdate(bool manual, bool bypassDailyGate)
+{
+    if (_updateCheckRunning) return;
+    if (!Updater.ShouldCheck(Updater.UpdateStatePath(), manual, bypassDailyGate)) return;
+    _updateCheckRunning = true;
+    System.Threading.ThreadPool.QueueUserWorkItem(delegate(object o)
+    {
+        try
+        {
+            string json = Updater.FetchVersionJson();
+            string ver = Updater.JsonStr(json, "version");
+            string url = Updater.JsonStr(json, "url");
+            string sha = Updater.JsonStr(json, "sha256");
+            string notes = Updater.JsonStr(json, "notes");
+            if (ver.Length == 0 || url.Length == 0) { if (manual) ShowUpdateMsg("没有取到更新信息。"); return; }
+            if (Updater.IsNewer(ver, VERSION))
+            {
+                BeginInvoke(new Action(delegate
+                {
+                    using (UpdatePromptForm f = new UpdatePromptForm(ver, notes))
+                    {
+                        if (f.ShowDialog(this) == DialogResult.OK)
+                            DownloadAndInstallUpdate(ver, url, sha);
+                    }
+                }));
+            }
+            else if (manual)
+            {
+                BeginInvoke(new Action(delegate
+                {
+                    MessageBox.Show(this, "已经是最新版本（" + VERSION + "）。", "检查更新",
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }));
+            }
+        }
+        catch (Exception ex)
+        {
+            if (manual) ShowUpdateMsg("检查更新失败：" + ex.Message);
+        }
+        finally { _updateCheckRunning = false; }
+    });
+}
+
+void ShowUpdateMsg(string msg)
+{
+    try { BeginInvoke(new Action(delegate { MessageBox.Show(this, msg, "检查更新", MessageBoxButtons.OK, MessageBoxIcon.Warning); })); } catch { }
+}
+
+// 下新版 EXE -> 校验 -> 写更新器 bat -> 启动它 -> 退出本程序，等它替换完重启
+void DownloadAndInstallUpdate(string ver, string url, string sha)
+{
+    Log("正在下载新版本 " + ver + "，请稍候…");
+    System.Threading.ThreadPool.QueueUserWorkItem(delegate(object o)
+    {
+        string tmp = "";
+        try
+        {
+            tmp = Path.Combine(Path.GetTempPath(), "MultiToolUpdate-" + Updater.SanitizeFileName(ver));
+            Directory.CreateDirectory(tmp);
+            string newFile = Path.Combine(tmp, "MultiTool-new.exe");
+            Updater.DownloadUpdate(url, newFile, 120000);
+            FileInfo fi = new FileInfo(newFile);
+            if (!fi.Exists || fi.Length == 0) throw new Exception("下载到的文件为空。");
+            if (sha.Length > 0)
+            {
+                string got = Updater.Sha256File(newFile);
+                if (!string.Equals(got, sha, StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("下载到的文件校验失败（SHA256 对不上），已停止更新。");
+            }
+            string oldPath = Application.ExecutablePath;
+            string exeName = Path.GetFileName(oldPath);
+            string workDir = Path.GetDirectoryName(oldPath);
+            string bat = Path.Combine(tmp, "update.bat");
+            File.WriteAllText(bat, Updater.UpdateBatText(), Encoding.ASCII);
+            ProcessStartInfo psi = new ProcessStartInfo(bat, "\"" + exeName + "\" \"" + newFile + "\" \"" + oldPath + "\" \"" + workDir + "\"");
+            psi.UseShellExecute = true;
+            psi.WindowStyle = ProcessWindowStyle.Hidden;
+            Process.Start(psi);
+            BeginInvoke(new Action(delegate { Application.Exit(); }));
+        }
+        catch (Exception ex)
+        {
+            try { if (tmp.Length > 0 && Directory.Exists(tmp)) Directory.Delete(tmp, true); } catch { }
+            string msg = "更新失败：" + ex.Message;
+            BeginInvoke(new Action(delegate { Log(msg); MessageBox.Show(this, msg, "检查更新", MessageBoxButtons.OK, MessageBoxIcon.Warning); }));
+        }
+    });
 }
 
 // ============================================================
@@ -203,7 +360,7 @@ SectionLabel(page, "3）组合对比列：每行一对（表1一列 ↔ 表2一�
 
 pairsPanel = new Panel();
 pairsPanel.Location = new Point(16, y);
-pairsPanel.Size = new Size(830, 120);
+pairsPanel.Size = new Size(830, 96);
 pairsPanel.AutoScroll = true;
 page.Controls.Add(pairsPanel);
 y += 128;
@@ -240,25 +397,26 @@ lbSimUnit.Size = new Size(560, 20);
 page.Controls.Add(lbSimUnit);
 y += 32;
 
-SectionLabel(page, "4）判断容差（不参与关联，只用于判断结果列）", y); y += 26;
+SectionLabel(page, "4）判断容差（不参与关联，只用于判断结果列）：可加多个，每条各出一列", y); y += 26;
 
-txtTolValue = new TextBox();
-txtTolValue.Text = "10";
-txtTolValue.Location = new Point(16, y);
-txtTolValue.Size = new Size(80, 24);
-page.Controls.Add(txtTolValue);
+tolPanel = new Panel();
+tolPanel.Location = new Point(16, y);
+tolPanel.Size = new Size(830, 64);
+tolPanel.AutoScroll = true;
+page.Controls.Add(tolPanel);
+y += 72;
 
-cbTolUnit = new ComboBox();
-cbTolUnit.DropDownStyle = ComboBoxStyle.DropDownList;
-cbTolUnit.Items.AddRange(new object[] { "秒", "分钟", "小时", "天"});
-cbTolUnit.SelectedIndex = 0;
-cbTolUnit.Location = new Point(104, y - 1);
-cbTolUnit.Size = new Size(70, 24);
-page.Controls.Add(cbTolUnit);
+Button btnAddTol = new Button();
+btnAddTol.Text = "＋ 增加一个容差";
+btnAddTol.Location = new Point(16, y);
+btnAddTol.Size = new Size(150, 28);
+btnAddTol.Click += delegate(object s, EventArgs e) { AddTolRow(); };
+page.Controls.Add(btnAddTol);
 
 Label lbRule = new Label();
-lbRule.Text = "判断规则：表2时间 <= 表1时间+容差 为，晚于它为；数值可带小数";
-lbRule.Location = new Point(186, y + 4);
+lbRule.Text = "判断规则：表2时间 <= 表1时间+容差 为正常，晚于它为违规；数值可带小数；删光只剩无容差列";
+lbRule.ForeColor = Color.Gray;
+lbRule.Location = new Point(180, y + 5);
 lbRule.Size = new Size(640, 20);
 page.Controls.Add(lbRule);
 y += 40;
@@ -276,6 +434,13 @@ btnReset.Location = new Point(164, y);
 btnReset.Size = new Size(140, 34);
 btnReset.Click += BtnReset_Click;
 page.Controls.Add(btnReset);
+
+Button btnCheckUpdate = new Button();
+btnCheckUpdate.Text = "检查更新";
+btnCheckUpdate.Location = new Point(312, y);
+btnCheckUpdate.Size = new Size(110, 34);
+btnCheckUpdate.Click += delegate(object s, EventArgs e) { CheckUpdate(true); };
+page.Controls.Add(btnCheckUpdate);
 y += 44;
 
 bar = new ProgressBar();
@@ -286,11 +451,12 @@ y += 30;
 
 txtLog = new TextBox();
 txtLog.Location = new Point(16, y);
-txtLog.Size = new Size(830, 110);
+txtLog.Size = new Size(830, 128);
 txtLog.Multiline = true;
 txtLog.ReadOnly = true;
 txtLog.ScrollBars = ScrollBars.Vertical;
 page.Controls.Add(txtLog);
+page.Resize += delegate(object s, EventArgs e) { bar.Width = page.ClientSize.Width - 32; txtLog.Width = page.ClientSize.Width - 32; txtLog.Height = page.ClientSize.Height - txtLog.Top - 8; };
 }
 
 private Label SectionLabel(TabPage page, string text, int y)
@@ -376,6 +542,65 @@ private void RenumberPairs()
 {
 for (int i = 0; i < pairRows.Count; i++)
 pairRows[i].Title.Text = "第" + (i + 1) + "对： 表1列";
+}
+
+// ---------- 容差行增删 ----------
+private void AddTolRow()
+{
+AddTolRow(10, "秒");
+}
+
+private void AddTolRow(double value, string unit)
+{
+Panel frame = new Panel();
+frame.Size = new Size(810, 30);
+frame.Location = new Point(0, tolRows.Count * 32);
+Label title = new Label();
+title.Text = "第" + (tolRows.Count + 1) + "个：";
+title.Location = new Point(0, 5);
+title.Size = new Size(60, 20);
+frame.Controls.Add(title);
+TextBox txt = new TextBox();
+txt.Text = (value == Math.Floor(value)) ? ((long)value).ToString() : value.ToString("G", System.Globalization.CultureInfo.InvariantCulture);
+txt.Location = new Point(64, 2);
+txt.Size = new Size(80, 24);
+frame.Controls.Add(txt);
+ComboBox cb = new ComboBox();
+cb.DropDownStyle = ComboBoxStyle.DropDownList;
+cb.Items.AddRange(new object[] { "秒", "分钟", "小时", "天" });
+cb.SelectedIndex = Math.Max(0, cb.Items.IndexOf(unit));
+cb.Location = new Point(150, 1);
+cb.Size = new Size(70, 24);
+frame.Controls.Add(cb);
+Button btnDel = new Button();
+btnDel.Text = "删除";
+btnDel.Location = new Point(226, 1);
+btnDel.Size = new Size(56, 24);
+frame.Controls.Add(btnDel);
+TolRow row = new TolRow();
+row.Frame = frame;
+row.Title = title;
+row.TxtValue = txt;
+row.CbUnit = cb;
+btnDel.Click += delegate(object s, EventArgs e) { RemoveTolRow(row); };
+tolPanel.Controls.Add(frame);
+tolRows.Add(row);
+RenumberTolRows();
+}
+
+private void RemoveTolRow(TolRow row)
+{
+tolPanel.Controls.Remove(row.Frame);
+tolRows.Remove(row);
+for (int i = 0; i < tolRows.Count; i++)
+tolRows[i].Frame.Location = new Point(0, i * 32);
+RenumberTolRows();
+}
+
+private void RenumberTolRows()
+{
+for (int i = 0; i < tolRows.Count; i++)
+tolRows[i].Title.Text = "第" + (i + 1) + "个：";
 }
 
 // ---------- 选择文件/文件夹 ----------
@@ -558,21 +783,27 @@ bar.Value = Math.Min(done, bar.Maximum);
 // ---------- 运行 ----------
 private MatchConfig MakeCfg()
 {
+List<TolSetting> tols = new List<TolSetting>();
+for (int i = 0; i < tolRows.Count; i++)
+{
 double tv;
-if (!double.TryParse(txtTolValue.Text.Trim(),
+string s = tolRows[i].TxtValue.Text.Trim();
+if (!double.TryParse(s,
 System.Globalization.NumberStyles.Float,
 System.Globalization.CultureInfo.InvariantCulture, out tv))
 {
-if (!double.TryParse(txtTolValue.Text.Trim(), out tv) || tv < 0)
+if (!double.TryParse(s, out tv) || tv < 0)
 {
-MessageBox.Show("判断容差请填一个不小于 0 的数字（可带小数，如 1.5）", "提示");
+MessageBox.Show("第 " + (i + 1) + " 个容差请填一个不小于 0 的数字（可带小数，如 1.5）", "提示");
 return null;
 }
 }
 if (tv < 0)
 {
-MessageBox.Show("判断容差请填一个不小于 0 的数字（可带小数，如 1.5）", "提示");
+MessageBox.Show("第 " + (i + 1) + " 个容差请填一个不小于 0 的数字（可带小数，如 1.5）", "提示");
 return null;
+}
+tols.Add(new TolSetting(tv, tolRows[i].CbUnit.Text));
 }
 double sim;
 if (!double.TryParse(txtGreedySim.Text.Trim(),
@@ -595,8 +826,7 @@ try
 MatchConfig cfg = new MatchConfig();
 cfg.Sheet1 = cbSheet1.Text;
 cfg.Sheet2 = cbSheet2.Text;
-cfg.TimeValue = tv;
-cfg.TimeUnit = cbTolUnit.Text;
+cfg.Tolerances = tols;
 cfg.GreedySimThreshold = sim / 100.0;
 foreach (PairRow row in pairRows)
 {
@@ -641,8 +871,10 @@ pairsPanel.Controls.Remove(row.Frame);
 pairRows.Clear();
 AddPair();
 AddPair();
-txtTolValue.Text = "10";
-cbTolUnit.SelectedIndex = 0;
+foreach (TolRow row in tolRows)
+tolPanel.Controls.Remove(row.Frame);
+tolRows.Clear();
+AddTolRow();
 txtGreedySim.Text = "90";
 bar.Value = 0;
 txtLog.Clear();
@@ -686,10 +918,13 @@ IWorkbook wb = GetCachedWorkbook(path);
 MatchResult res = ExcelMatcher.RunMatch(wb, outPath, cfg,
 delegate(string m) { Log(m);},
 delegate(int done, int total) { SetProgress(done, total);});
+string tolLines = "";
+for (int i = 0; i < res.NormalRowsList.Length; i++)
+tolLines += "容差" + cfg.ToleranceText(i) + "：正常 " + res.NormalRowsList[i] + " / 违规 " + res.ViolationRowsList[i] + "\n";
 string msg = "比对完成！用时 " + ExcelMatcher.HumanizeDuration(res.ElapsedSeconds) +
 "\n\n表1共 " + res.TotalS1 + " 行（行数不变）\n" +
 "匹配上 " + res.MatchedRows + " 行\n" +
-"容差判断：正常 " + res.NormalRows + " / 违规 " + res.ViolationRows + "\n" +
+tolLines +
 "无容差判断：正常 " + res.RawNormalRows + " / 违规 " + res.RawViolationRows + "\n" +
 "没匹配上 " + res.UnmatchedRows + " 行（后面留空）\n\n结果文件：\n" + outPath;
 BeginInvoke(new Action(delegate()
@@ -715,6 +950,20 @@ th.IsBackground = true;
 th.Start();
 }
 
+private static string BatchTolSummary(MatchConfig cfg, int[] totN, int[] totV)
+{
+if (totN.Length == 0)
+return "";
+string s = "（";
+for (int i = 0; i < totN.Length; i++)
+{
+if (i > 0)
+s += "；";
+s += "容差" + cfg.ToleranceText(i) + " 正常 " + totN[i] + " / 违规 " + totV[i];
+}
+return s + "）";
+}
+
 private void RunBatch(string folder, MatchConfig cfg)
 {
 Log("开始批量处理…");
@@ -729,8 +978,8 @@ delegate(int i, int total) { SetProgress(i, total);},
 records);
 int okN = 0;
 int totM = 0;
-int totN = 0;
-int totV = 0;
+int[] totN = new int[cfg.Tolerances.Count];
+int[] totV = new int[cfg.Tolerances.Count];
 double totT = 0;
 List<string> badNames = new List<string>();
 foreach (BatchRecord r in records)
@@ -740,8 +989,11 @@ if (r.Ok)
 {
 okN++;
 totM += r.Result.MatchedRows;
-totN += r.Result.NormalRows;
-totV += r.Result.ViolationRows;
+for (int i = 0; i < totN.Length && i < r.Result.NormalRowsList.Length; i++)
+{
+totN[i] += r.Result.NormalRowsList[i];
+totV[i] += r.Result.ViolationRowsList[i];
+}
 }
 else
 {
@@ -752,8 +1004,7 @@ string msg = "批量处理完成！总用时 " + ExcelMatcher.HumanizeDuration(t
 "（每个文件的用时见下方日志）\n\n" +
 "共 " + records.Count + " 个文件：成功 " + okN + " 个，失败 " +
 (records.Count - okN) + " 个\n" +
-"成功文件合计匹配 " + totM + " 行（容差判断 正常 " + totN +
-" / 违规 " + totV + "）\n\n结果文件夹：\n" + outDir;
+"成功文件合计匹配 " + totM + " 行" + BatchTolSummary(cfg, totN, totV) + "\n\n结果文件夹：\n" + outDir;
 if (badNames.Count > 0)
 msg += "\n\n失败文件（详情见下方日志）：" + string.Join("、", badNames.ToArray());
 BeginInvoke(new Action(delegate()

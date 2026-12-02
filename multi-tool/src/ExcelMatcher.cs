@@ -2,8 +2,8 @@
 // ------------------------------------------------------------
 // 规则（与 matcher.py 完全一致，只换实现语言）：
 // 1) 关联：文本列精准相等 + 日期时间列只取年月日（时分秒不参与关联）。
-// 2) 两列判断：判断结果（容差X）= 表2时间 <= 表1时间+容差 ? 正常 : 违规；
-//    判断结果（无容差）= 只看先后，表2晚于表1即违规。没匹配上两列都留空。
+// 2) 判断列：每个容差各一列「判断结果（容差X）」= 表2时间 <= 表1时间+容差 ? 正常 : 违规；
+//    再加一列「判断结果（无容差）」= 只看先后，表2晚于表1即违规。没匹配上这些列都留空。
 // 3) 表1行数不变；同名同日多条取完整时间差最小一条；
 //    1对多只取这一条，表2同一条记录可被表1多行重复引用。
 // 4) .xls 老格式也能读（只搬数据值，样式不搬，输出统一 .xlsx）；
@@ -32,6 +32,43 @@ using NPOI.XSSF.UserModel;
 
 namespace MultiTool
 {
+    // 一条判断容差：数值（可带小数）+ 单位（秒/分钟/小时/天）
+    public class TolSetting
+    {
+        public double Value;
+        public string Unit;
+        public TolSetting() { Value = 10; Unit = "秒"; }
+        public TolSetting(double v, string u) { Value = v; Unit = u; }
+
+        public double Seconds
+        {
+            get
+            {
+                double unit;
+                switch ((Unit ?? "").Trim())
+                {
+                    case "秒": unit = 1; break;
+                    case "分钟": unit = 60; break;
+                    case "分": unit = 60; break;
+                    case "小时": unit = 3600; break;
+                    case "天": unit = 86400; break;
+                    default: throw new Exception("时间单位不支持：" + Unit + "（可用：秒/分钟/小时/天）");
+                }
+                return Value * unit;
+            }
+        }
+
+        public string Text()
+        {
+            string v;
+            if (Value == Math.Floor(Value))
+                v = ((long)Value).ToString(CultureInfo.InvariantCulture);
+            else
+                v = Value.ToString("G", CultureInfo.InvariantCulture);
+            return v + Unit;
+        }
+    }
+
     // ---------- 配置 ----------
     public class MatchConfig
     {
@@ -41,8 +78,24 @@ namespace MultiTool
         public List<bool> KeyGreedy = new List<bool>(); // 每对是否启用贪心匹配（与 KeyPairs 一一对应；缺省=不启用）
         public double GreedySimThreshold = 0.9; // 贪心相似度阈值（0..1，默认 90%）：放宽的文本对，名字相近到这个比例才算；0 表示不卡名字
         public int HeaderRow = 1;
-        public double TimeValue = 10;    // 判断用的容差数值，可带小数
-        public string TimeUnit = "秒";   // 秒/分钟/小时/天
+        public List<TolSetting> Tolerances = new List<TolSetting> { new TolSetting() }; // 判断容差列表，默认 1 条（10 秒）；界面可加 N 条，也可全删（全删只剩无容差列）
+
+        // 第一容差（老调用方兼容：TimeValue/TimeUnit 就是 Tolerances[0]）
+        public double TimeValue
+        {
+            get { return Tolerances.Count > 0 ? Tolerances[0].Value : 0; }
+            set { EnsureTol(0); Tolerances[0].Value = value; }
+        }
+        public string TimeUnit
+        {
+            get { return Tolerances.Count > 0 ? Tolerances[0].Unit : "秒"; }
+            set { EnsureTol(0); Tolerances[0].Unit = value; }
+        }
+        private void EnsureTol(int i)
+        {
+            while (Tolerances.Count <= i)
+                Tolerances.Add(new TolSetting());
+        }
 
         // 第 p 对是否启用贪心（列表比 KeyPairs 短时按未启用处理，老调用方不用改）
         public bool GreedyOf(int p)
@@ -75,41 +128,40 @@ namespace MultiTool
             return true;
         }
 
+        // 第一容差的秒数（老调用方兼容；列表为空时为 0）
         public double ToleranceSeconds
         {
-            get
-            {
-                double unit;
-                switch ((TimeUnit ?? "").Trim())
-                {
-                    case "秒": unit = 1; break;
-                    case "分钟": unit = 60; break;
-                    case "分": unit = 60; break;
-                    case "小时": unit = 3600; break;
-                    case "天": unit = 86400; break;
-                    default: throw new Exception("时间单位不支持：" + TimeUnit + "（可用：秒/分钟/小时/天）");
-                }
-                return TimeValue * unit;
-            }
+            get { return Tolerances.Count > 0 ? Tolerances[0].Seconds : 0; }
+        }
+
+        public List<double> ToleranceSecondsList()
+        {
+            List<double> r = new List<double>();
+            foreach (TolSetting t in Tolerances)
+                r.Add(t.Seconds);
+            return r;
         }
 
         public string ToleranceText()
         {
-            string v;
-            if (TimeValue == Math.Floor(TimeValue))
-                v = ((long)TimeValue).ToString(CultureInfo.InvariantCulture);
-            else
-                v = TimeValue.ToString("G", CultureInfo.InvariantCulture);
-            return v + TimeUnit;
+            return Tolerances.Count > 0 ? Tolerances[0].Text() : "";
+        }
+
+        public string ToleranceText(int i)
+        {
+            return Tolerances[i].Text();
         }
 
         public void Validate()
         {
             if (KeyPairs == null || KeyPairs.Count == 0)
                 throw new Exception("至少要指定 1 对对比列");
-            if (TimeValue < 0)
-                throw new Exception("时间容差不能为负");
-            double t = ToleranceSeconds;
+            foreach (TolSetting t in Tolerances)
+            {
+                if (t.Value < 0)
+                    throw new Exception("时间容差不能为负");
+            }
+            ToleranceSecondsList(); // 求一遍：单位写错时在这里抛错
         }
     }
 
@@ -118,8 +170,35 @@ namespace MultiTool
         public int TotalS1;
         public int MatchedRows;
         public int UnmatchedRows;
-        public int NormalRows;       // 带容差判断：正常行数
-        public int ViolationRows;    // 带容差判断：违规行数
+        public int[] NormalRowsList;     // 每容差：正常行数（与 Tolerances 一一对应）
+        public int[] ViolationRowsList;  // 每容差：违规行数
+        public int NormalRows           // 第一容差的正常行数（老调用方兼容）
+        {
+            get { return (NormalRowsList != null && NormalRowsList.Length > 0) ? NormalRowsList[0] : 0; }
+            set { EnsureCounts(1); NormalRowsList[0] = value; }
+        }
+        public int ViolationRows        // 第一容差的违规行数（老调用方兼容）
+        {
+            get { return (ViolationRowsList != null && ViolationRowsList.Length > 0) ? ViolationRowsList[0] : 0; }
+            set { EnsureCounts(1); ViolationRowsList[0] = value; }
+        }
+        private void EnsureCounts(int n)
+        {
+            if (NormalRowsList == null || NormalRowsList.Length < n)
+            {
+                int[] nn = new int[n];
+                if (NormalRowsList != null)
+                    Array.Copy(NormalRowsList, nn, NormalRowsList.Length);
+                NormalRowsList = nn;
+            }
+            if (ViolationRowsList == null || ViolationRowsList.Length < n)
+            {
+                int[] vv = new int[n];
+                if (ViolationRowsList != null)
+                    Array.Copy(ViolationRowsList, vv, ViolationRowsList.Length);
+                ViolationRowsList = vv;
+            }
+        }
         public int RawNormalRows;    // 无容差判断：正常行数
         public int RawViolationRows; // 无容差判断：违规行数
         public int GreedyRows;       // 贪心匹配行数（全匹配之外的第二轮）
@@ -1132,7 +1211,8 @@ namespace MultiTool
                 throw new Exception("找不到工作表：现有 [" + string.Join(", ", names.ToArray()) +
                     "]，需要 " + cfg.Sheet1 + " / " + cfg.Sheet2);
             }
-            double tol = cfg.ToleranceSeconds;
+            List<double> tols = cfg.ToleranceSecondsList();
+            int tolCount = tols.Count;
             int dataStart = cfg.HeaderRow + 1;
 
             int maxCol1 = SheetMaxColumn(ws1);
@@ -1213,7 +1293,7 @@ namespace MultiTool
 
             MatchResult result = new MatchResult();
             result.TotalS1 = vals1.Count;
-            // chosen: 表1下标 -> [表2下标, 容差判断, 无容差判断]
+            // chosen: 表1下标 -> [表2下标, 每容差判断(string[]), 无容差判断, 匹配方式]
             Dictionary<int, object[]> chosen = new Dictionary<int, object[]>();
             for (int n = 0; n < vals1.Count; n++)
             {
@@ -1249,29 +1329,24 @@ namespace MultiTool
                         first = false;
                     }
                 }
-                // 两套判断：带容差与无容差（只看先后，表2晚于表1即违规）
-                string verdict = null;
+                // 多套判断：每个容差各一列 + 无容差（只看先后，表2晚于表1即违规）
+                string[] verdicts = null;
                 string verdictRaw = null;
                 if (timePos.Count > 0 && t1.Length > 0 && t1[0] != null &&
                     s2Times[bestIdx].Length > 0 && s2Times[bestIdx][0] != null)
                 {
                     DateTime t2First = (DateTime)s2Times[bestIdx][0];
-                    verdict = (t2First <= ((DateTime)t1[0]).AddSeconds(tol)) ? "正常" : "违规";
+                    verdicts = new string[tolCount];
+                    for (int i = 0; i < tolCount; i++)
+                        verdicts[i] = (t2First <= ((DateTime)t1[0]).AddSeconds(tols[i])) ? "正常" : "违规";
                     verdictRaw = (t2First <= (DateTime)t1[0]) ? "正常" : "违规";
                 }
-                chosen[n] = new object[] { bestIdx, verdict, verdictRaw, "全匹配" };
+                chosen[n] = new object[] { bestIdx, verdicts, verdictRaw, "全匹配" };
             }
 
             result.MatchedRows = chosen.Count;
             result.UnmatchedRows = result.TotalS1 - result.MatchedRows;
-            foreach (object[] cv in chosen.Values)
-            {
-                if ((string)cv[1] == "正常") result.NormalRows++;
-                if ((string)cv[1] == "违规") result.ViolationRows++;
-                if ((string)cv[2] == "正常") result.RawNormalRows++;
-                if ((string)cv[2] == "违规") result.RawViolationRows++;
-                if ((string)cv[3] == "贪心") result.GreedyRows++;
-            }
+            CountResults(result, chosen, tolCount);
 
             // ---------- 第二轮：贪心（只处理第一轮没配上的行）----------
             // 规则：只放宽勾了“启用贪心匹配”的对；按放宽对数从少到多逐级试，某一级找到就不再往下试；
@@ -1345,16 +1420,18 @@ namespace MultiTool
                                     cfg.GreedySimThreshold);
                                 if (bestIdx >= 0)
                                 {
-                                    string verdict = null;
+                                    string[] verdicts = null;
                                     string verdictRaw = null;
                                     if (timePos.Count > 0 && t1.Length > 0 && t1[0] != null &&
                                         s2Times[bestIdx].Length > 0 && s2Times[bestIdx][0] != null)
                                     {
                                         DateTime t2First = (DateTime)s2Times[bestIdx][0];
-                                        verdict = (t2First <= ((DateTime)t1[0]).AddSeconds(tol)) ? "正常" : "违规";
+                                        verdicts = new string[tolCount];
+                                        for (int i = 0; i < tolCount; i++)
+                                            verdicts[i] = (t2First <= ((DateTime)t1[0]).AddSeconds(tols[i])) ? "正常" : "违规";
                                         verdictRaw = (t2First <= (DateTime)t1[0]) ? "正常" : "违规";
                                     }
-                                    chosen[n] = new object[] { bestIdx, verdict, verdictRaw, "贪心" };
+                                    chosen[n] = new object[] { bestIdx, verdicts, verdictRaw, "贪心" };
                                     found = true;
                                 }
                             }
@@ -1370,19 +1447,7 @@ namespace MultiTool
 
             result.MatchedRows = chosen.Count;
             result.UnmatchedRows = result.TotalS1 - result.MatchedRows;
-            result.NormalRows = 0;
-            result.ViolationRows = 0;
-            result.RawNormalRows = 0;
-            result.RawViolationRows = 0;
-            result.GreedyRows = 0;
-            foreach (object[] cv in chosen.Values)
-            {
-                if ((string)cv[1] == "正常") result.NormalRows++;
-                if ((string)cv[1] == "违规") result.ViolationRows++;
-                if ((string)cv[2] == "正常") result.RawNormalRows++;
-                if ((string)cv[2] == "违规") result.RawViolationRows++;
-                if ((string)cv[3] == "贪心") result.GreedyRows++;
-            }
+            CountResults(result, chosen, tolCount);
 
             // 写回：先追加表头，再逐行写匹配到的数据，最后加判断结果列
             int appendStart = maxCol1 + 1; // 1-based 列号
@@ -1399,20 +1464,24 @@ namespace MultiTool
                 if (ColumnWidthIsSet(ws2, c - 1))
                     ws1.SetColumnWidth(appendStart + c - 2, ws2.GetColumnWidth(c - 1));
             }
-            int verdictCol = -1;
+            int[] verdictCols = null;
             int rawCol = -1;
             int modeCol = -1;
             if (timePos.Count > 0)
             {
-                verdictCol = appendStart + maxCol2;
-                rawCol = verdictCol + 1;
+                verdictCols = new int[tolCount];
                 ICellStyle verdictStyle = BuildVerdictHeaderStyle(wb);
-                ICell hc = hdr1.GetCell(verdictCol - 1);
-                if (hc == null)
-                    hc = hdr1.CreateCell(verdictCol - 1);
-                hc.SetCellValue("判断结果（容差" + cfg.ToleranceText() + "）");
-                hc.CellStyle = verdictStyle;
-                ws1.SetColumnWidth(verdictCol - 1, 18 * 256);
+                for (int i = 0; i < tolCount; i++)
+                {
+                    verdictCols[i] = appendStart + maxCol2 + i;
+                    ICell hc = hdr1.GetCell(verdictCols[i] - 1);
+                    if (hc == null)
+                        hc = hdr1.CreateCell(verdictCols[i] - 1);
+                    hc.SetCellValue("判断结果（容差" + cfg.ToleranceText(i) + "）");
+                    hc.CellStyle = verdictStyle;
+                    ws1.SetColumnWidth(verdictCols[i] - 1, 18 * 256);
+                }
+                rawCol = appendStart + maxCol2 + tolCount;
                 ICell rc = hdr1.GetCell(rawCol - 1);
                 if (rc == null)
                     rc = hdr1.CreateCell(rawCol - 1);
@@ -1440,7 +1509,7 @@ namespace MultiTool
             {
                 int n = kv.Key;
                 int idx = (int)kv.Value[0];
-                string verdict = (string)kv.Value[1];
+                string[] verdicts = (string[])kv.Value[1];
                 string verdictRaw = (string)kv.Value[2];
                 string mode = (string)kv.Value[3];
                 int r1 = dataStart + n;
@@ -1457,12 +1526,15 @@ namespace MultiTool
                     ICell src = (srcRow == null) ? null : srcRow.GetCell(c - 1);
                     CopyStyleIfSet(dst, src);
                 }
-                if (verdictCol > 0 && verdict != null)
+                if (verdictCols != null && verdicts != null)
                 {
-                    ICell vc = dstRow.GetCell(verdictCol - 1);
-                    if (vc == null)
-                        vc = dstRow.CreateCell(verdictCol - 1);
-                    vc.SetCellValue(verdict);
+                    for (int i = 0; i < verdictCols.Length && i < verdicts.Length; i++)
+                    {
+                        ICell vc = dstRow.GetCell(verdictCols[i] - 1);
+                        if (vc == null)
+                            vc = dstRow.CreateCell(verdictCols[i] - 1);
+                        vc.SetCellValue(verdicts[i]);
+                    }
                 }
                 if (rawCol > 0 && verdictRaw != null)
                 {
@@ -1491,8 +1563,15 @@ namespace MultiTool
                 string greedyPart = result.GreedyRows > 0
                     ? "，其中贪心匹配 " + result.GreedyRows + " 行"
                     : "";
+                string tolPart = "";
+                for (int i = 0; i < tolCount; i++)
+                {
+                    if (tolPart != "")
+                        tolPart += "；";
+                    tolPart += "容差" + cfg.ToleranceText(i) + " 正常 " + result.NormalRowsList[i] + "，违规 " + result.ViolationRowsList[i];
+                }
                 log("完成：表1共 " + result.TotalS1 + " 行，匹配上 " + result.MatchedRows + " 行" + greedyPart +
-                    "（容差判断 正常 " + result.NormalRows + "，违规 " + result.ViolationRows + "；" +
+                    "（" + (tolPart == "" ? "" : tolPart + "；") +
                     "无容差 正常 " + result.RawNormalRows + "，违规 " + result.RawViolationRows + "），" +
                     "没匹配上 " + result.UnmatchedRows + " 行（后面留空）；行数不变；" +
                     "用时 " + HumanizeDuration(result.ElapsedSeconds) + "。已保存: " + outputPath);
@@ -1500,9 +1579,35 @@ namespace MultiTool
             return result;
         }
 
-        // 剥掉上一次比对追加的结果列（只用于缓存复用的工作簿：新鲜加载的工作簿没有这两列，
-        // 检测不到就什么都不做。判断列头是“判断结果（容差X）”+紧邻的“判断结果（无容差）”，
-        // 两个都对上才剥，避免误删用户自己的同名列）
+        // 按每容差统计正常/违规（chosen 的 cv[1] 是每容差的判断数组，cv[2] 是无容差判断，cv[3] 是匹配方式）
+        private static void CountResults(MatchResult result, Dictionary<int, object[]> chosen, int tolCount)
+        {
+            result.NormalRowsList = new int[tolCount];
+            result.ViolationRowsList = new int[tolCount];
+            result.RawNormalRows = 0;
+            result.RawViolationRows = 0;
+            result.GreedyRows = 0;
+            foreach (object[] cv in chosen.Values)
+            {
+                string[] verdicts = (string[])cv[1];
+                if (verdicts != null)
+                {
+                    for (int i = 0; i < verdicts.Length && i < tolCount; i++)
+                    {
+                        if (verdicts[i] == "正常") result.NormalRowsList[i]++;
+                        if (verdicts[i] == "违规") result.ViolationRowsList[i]++;
+                    }
+                }
+                if ((string)cv[2] == "正常") result.RawNormalRows++;
+                if ((string)cv[2] == "违规") result.RawViolationRows++;
+                if ((string)cv[3] == "贪心") result.GreedyRows++;
+            }
+        }
+
+
+        // 剥掉上一次比对追加的结果列（只用于缓存复用的工作簿：新鲜加载的工作簿没有这些列，
+        // 检测不到就什么都不做。判断列头是若干个“判断结果（容差X）”+紧邻的“判断结果（无容差）”，
+        // 都对上才剥，避免误删用户自己的同名列；多容差时要回退到第一个容差列再算起点）
         private static void StripPreviousResults(IWorkbook wb, MatchConfig cfg)
         {
             ISheet ws1 = wb.GetSheet(cfg.Sheet1);
@@ -1528,7 +1633,18 @@ namespace MultiTool
                     object nv = (next == null) ? null : ReadCellValue(next);
                     if (nv is string && (string)nv == "判断结果（无容差）")
                     {
-                        appendStart = c - maxCol2;
+                        // 往回走到第一个容差列（前面还可能是别的容差列），再算追加块起点
+                        int firstTol = c;
+                        while (firstTol > 1)
+                        {
+                            ICell prev = hdr.GetCell(firstTol - 2);
+                            object pv = (prev == null) ? null : ReadCellValue(prev);
+                            if (pv is string && ((string)pv).StartsWith("判断结果（容差"))
+                                firstTol--;
+                            else
+                                break;
+                        }
+                        appendStart = firstTol - maxCol2;
                         break;
                     }
                 }

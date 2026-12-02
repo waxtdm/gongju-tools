@@ -242,6 +242,7 @@ namespace MultiTool
             txtLog.ReadOnly = true;
             txtLog.ScrollBars = ScrollBars.Vertical;
             page.Controls.Add(txtLog);
+            page.Resize += delegate(object s, EventArgs e) { bar.Width = page.ClientSize.Width - 32; txtLog.Width = page.ClientSize.Width - 32; txtLog.Height = page.ClientSize.Height - txtLog.Top - 8; };
         }
 
         private void Log(string msg)
