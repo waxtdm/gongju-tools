@@ -1,6 +1,6 @@
 {
-  "version": "v12",
-  "url": "https://github.com/waxtdm/gongju-tools/releases/download/v1.8.0/MultiTool-v12.exe",
-  "sha256": "ba91b305f1641a0eece81a89e3e455427d567b670a549779d3781d046e519c4a",
-  "notes": "正式版 v12：检查更新写日志（日志框里记线上版本、比对结果、失败原因）；请求加 no-cache 防 GitHub 缓存，解决 ?t= 时间戳绕不过缓存的问题。"
+  "version": "v13",
+  "url": "https://github.com/waxtdm/gongju-tools/releases/download/v1.9.0/MultiTool.exe",
+  "sha256": "571e29492a9c4b3462721d774685eff3171fa283e5f520128b2a8fd254ea1139",
+  "notes": "正式版 v13：文件名从此不带版本（多功能工具.exe / 多功能工具.zip，版本只在标题栏显示）；其余与 v12 一致。"
 }
