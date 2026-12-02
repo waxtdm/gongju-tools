@@ -65,7 +65,7 @@ public class MainForm: Form
 {
 // 版本标识（窗口左上角唯一来源）：下次打包只改这一个常量，
 // 只显示在标题栏一行（“多功能工具 vX”），不再另占一行版本条。
-public const string VERSION = "v11";
+public const string VERSION = "v12";
 // ---------- Excel 页控件 ----------
 private RadioButton rbSingle;
 private RadioButton rbFolder;
@@ -215,9 +215,11 @@ void CheckUpdate(bool manual, bool bypassDailyGate)
             string url = Updater.JsonStr(json, "url");
             string sha = Updater.JsonStr(json, "sha256");
             string notes = Updater.JsonStr(json, "notes");
-            if (ver.Length == 0 || url.Length == 0) { if (manual) ShowUpdateMsg("没有取到更新信息。"); return; }
+            Log("检查更新：线上版本 " + (ver.Length > 0 ? ver : "（未取到）") + "，当前版本 " + VERSION + "。");
+            if (ver.Length == 0 || url.Length == 0) { Log("检查更新：没有取到更新信息。"); if (manual) ShowUpdateMsg("没有取到更新信息。"); return; }
             if (Updater.IsNewer(ver, VERSION))
             {
+                Log("检查更新：发现新版本 " + ver + "。");
                 BeginInvoke(new Action(delegate
                 {
                     using (UpdatePromptForm f = new UpdatePromptForm(ver, notes))
@@ -229,15 +231,21 @@ void CheckUpdate(bool manual, bool bypassDailyGate)
             }
             else if (manual)
             {
+                Log("检查更新：已是最新版本。");
                 BeginInvoke(new Action(delegate
                 {
                     MessageBox.Show(this, "已经是最新版本（" + VERSION + "）。", "检查更新",
                         MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }));
             }
+            else
+            {
+                Log("检查更新：已是最新版本。");
+            }
         }
         catch (Exception ex)
         {
+            Log("检查更新失败：" + ex.Message);
             if (manual) ShowUpdateMsg("检查更新失败：" + ex.Message);
         }
         finally { _updateCheckRunning = false; }

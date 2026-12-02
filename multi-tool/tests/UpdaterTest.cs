@@ -25,6 +25,7 @@ public class UpdaterTest
         Check("v11-test3 !> v11-test4", !Updater.IsNewer("v11-test3", "v11-test4"), "");
         Check("v11-test2 > v11-test", Updater.IsNewer("v11-test2", "v11-test"), "");
         Check("v11 > v11-test9", Updater.IsNewer("v11", "v11-test9"), "");
+        Check("v11 > v11-test4", Updater.IsNewer("v11", "v11-test4"), "");
         Check("v11-test9 !> v11", !Updater.IsNewer("v11-test9", "v11"), "");
         Check("v12-test > v11", Updater.IsNewer("v12-test", "v11"), "");
         Check("v10 !> v11-test", !Updater.IsNewer("v10", "v11-test"), "");
@@ -84,6 +85,38 @@ public class UpdaterTest
         catch (Exception ex)
         {
             Check("local http fetch+download", false, ex.GetBaseException().Message);
+        }
+
+        // 防缓存：请求必须带 Cache-Control: no-cache（HttpListener 抓一次请求头验）
+        try
+        {
+            string seen = "";
+            using (HttpListener lis = new HttpListener())
+            {
+                lis.Prefixes.Add("http://127.0.0.1:18778/");
+                lis.Start();
+                System.Threading.ThreadPool.QueueUserWorkItem(delegate(object o)
+                {
+                    try
+                    {
+                        HttpListenerContext ctx = lis.GetContext();
+                        seen = ctx.Request.Headers["Cache-Control"] ?? "";
+                        byte[] body = Encoding.UTF8.GetBytes("{\"version\":\"v99\"}");
+                        ctx.Response.ContentLength64 = body.Length;
+                        ctx.Response.OutputStream.Write(body, 0, body.Length);
+                        ctx.Response.Close();
+                    }
+                    catch { }
+                });
+                string got = Updater.FetchVersionJson("http://127.0.0.1:18778/version.json");
+                lis.Stop();
+                Check("fetch sends no-cache", seen.IndexOf("no-cache", StringComparison.OrdinalIgnoreCase) >= 0, seen);
+                Check("fetch via listener", Updater.JsonStr(got, "version") == "v99", got.Trim());
+            }
+        }
+        catch (Exception ex)
+        {
+            Check("fetch sends no-cache", false, ex.GetBaseException().Message);
         }
 
         Console.WriteLine(fail == 0 ? "UPDATER ALL PASS" : "UPDATER FAILURES: " + fail);

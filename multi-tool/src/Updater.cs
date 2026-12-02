@@ -7,6 +7,7 @@ using System;
 using System.Globalization;
 using System.IO;
 using System.Net;
+using System.Net.Cache;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -76,6 +77,9 @@ namespace MultiTool
                     req.ReadWriteTimeout = timeoutMs;
                     req.UserAgent = "MultiTool-Updater";
                     req.Proxy = proxy;
+                    req.CachePolicy = new RequestCachePolicy(RequestCacheLevel.NoCacheNoStore);
+                    req.Headers["Cache-Control"] = "no-cache";
+                    req.Headers["Pragma"] = "no-cache";
                     req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
                     using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                     using (StreamReader r = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
