@@ -1,6 +1,6 @@
 {
-  "version": "v11-test4",
-  "url": "https://github.com/waxtdm/gongju-tools/releases/download/v1.6.0/MultiTool-v11-test4.exe",
-  "sha256": "a80f4ab1d858290b01169a36925390d36a2359d80b6cb3cbc9844a9b49893c60",
-  "notes": "自动更新：每天首次启动自动检查，运行中每 6 小时再查一次；发现新版弹窗，10 秒无操作自动取消。"
+  "version": "v11",
+  "url": "https://github.com/waxtdm/gongju-tools/releases/download/v1.7.0/MultiTool-v11.exe",
+  "sha256": "98c6b47628355d6624a91b27bbfd9b6837846ad38889307cecf158edf8ec4326",
+  "notes": "正式版 v11：自动更新（每天首次启动查一次，运行中每 6 小时再查一次，10 秒无操作自动取消）；SQL 数据导出、多容差、窗口可拉伸。"
 }
