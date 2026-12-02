@@ -1,6 +1,6 @@
 {
-  "version": "v13",
-  "url": "https://github.com/waxtdm/gongju-tools/releases/download/v1.9.0/MultiTool.exe",
-  "sha256": "571e29492a9c4b3462721d774685eff3171fa283e5f520128b2a8fd254ea1139",
-  "notes": "正式版 v13：文件名从此不带版本（多功能工具.exe / 多功能工具.zip，版本只在标题栏显示）；其余与 v12 一致。"
+  "version": "v14",
+  "url": "https://github.com/waxtdm/gongju-tools/releases/download/v1.10.0/MultiTool.exe",
+  "sha256": "4024dd719a6c1ba76bd6df1a7465d636196a65d272f4b5d3e94b55df6abdcdc1",
+  "notes": "正式版 v14：修自动更新重复点击会失败的问题（下载中再点直接提示等着，不会再开一个下载抢同一个临时文件）；下载完成多写一行日志，替换重启前看得见进度。"
 }

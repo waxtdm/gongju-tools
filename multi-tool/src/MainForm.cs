@@ -65,7 +65,7 @@ public class MainForm: Form
 {
 // 版本标识（窗口左上角唯一来源）：下次打包只改这一个常量，
 // 只显示在标题栏一行（“多功能工具 vX”），不再另占一行版本条。
-public const string VERSION = "v13";
+public const string VERSION = "v14";
 // ---------- Excel 页控件 ----------
 private RadioButton rbSingle;
 private RadioButton rbFolder;
@@ -198,12 +198,14 @@ public static string DataDir()
 // 自动更新（和 Muse 工具同款节奏）
 // ============================================================
 bool _updateCheckRunning = false;
+bool _updateDownloading = false;
 
 void CheckUpdate(bool manual) { CheckUpdate(manual, false); }
 
 void CheckUpdate(bool manual, bool bypassDailyGate)
 {
     if (_updateCheckRunning) return;
+    if (_updateDownloading) { if (manual) Log("正在下载新版本，请稍候，不要重复点击。"); return; }
     if (!Updater.ShouldCheck(Updater.UpdateStatePath(), manual, bypassDailyGate)) return;
     _updateCheckRunning = true;
     System.Threading.ThreadPool.QueueUserWorkItem(delegate(object o)
@@ -260,6 +262,8 @@ void ShowUpdateMsg(string msg)
 // 下新版 EXE -> 校验 -> 写更新器 bat -> 启动它 -> 退出本程序，等它替换完重启
 void DownloadAndInstallUpdate(string ver, string url, string sha)
 {
+    if (_updateDownloading) { Log("正在下载新版本，请稍候，不要重复点击。"); return; }
+    _updateDownloading = true;
     Log("正在下载新版本 " + ver + "，请稍候…");
     System.Threading.ThreadPool.QueueUserWorkItem(delegate(object o)
     {
@@ -278,6 +282,7 @@ void DownloadAndInstallUpdate(string ver, string url, string sha)
                 if (!string.Equals(got, sha, StringComparison.OrdinalIgnoreCase))
                     throw new Exception("下载到的文件校验失败（SHA256 对不上），已停止更新。");
             }
+            Log("下载完成，正在替换并重启…");
             string oldPath = Application.ExecutablePath;
             string exeName = Path.GetFileName(oldPath);
             string workDir = Path.GetDirectoryName(oldPath);
@@ -291,6 +296,7 @@ void DownloadAndInstallUpdate(string ver, string url, string sha)
         }
         catch (Exception ex)
         {
+            _updateDownloading = false;
             try { if (tmp.Length > 0 && Directory.Exists(tmp)) Directory.Delete(tmp, true); } catch { }
             string msg = "更新失败：" + ex.Message;
             BeginInvoke(new Action(delegate { Log(msg); MessageBox.Show(this, msg, "检查更新", MessageBoxButtons.OK, MessageBoxIcon.Warning); }));
