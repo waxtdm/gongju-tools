@@ -47,7 +47,7 @@ public class DbExportProbe
         MainForm f = new MainForm();
         f.Show();
         Application.DoEvents();
-        Check("title v18", f.Text == "多功能工具 v18", "title=" + f.Text);
+        Check("title v19", f.Text == "多功能工具 v19", "title=" + f.Text);
         TabControl tabs = null;
         foreach (Control c in f.Controls) if (c is TabControl) tabs = (TabControl)c;
         Check("7 tabs", tabs.TabPages.Count == 7, "count=" + tabs.TabPages.Count);

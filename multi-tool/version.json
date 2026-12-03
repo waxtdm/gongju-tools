@@ -1,6 +1,6 @@
 {
-  "version": "v18",
-  "url": "https://github.com/waxtdm/gongju-tools/releases/download/v1.14.0/MultiTool.exe",
-  "sha256": "2913505996c6fb05bce5f828661f36ae9bb266017cd6e9f7169b80169a1ab309",
-  "notes": "正式版 v18：修文件查找整盘搜失败——搜 D 盘整盘时一碰到无权访问的系统文件夹（如 System Volume Information）就整单报错退出。改为逐层自己走：读不了的文件夹记一笔、跳过它继续搜，只有源文件夹本身读不了才报错；符号链接/联接点不跟进，防止死循环。汇总里会写跳过几个无权访问的文件夹。其余与 v17 一致。"
+  "version": "v19",
+  "url": "https://github.com/waxtdm/gongju-tools/releases/download/v1.15.0/MultiTool.exe",
+  "sha256": "468e1b24ecf59a49213254084567631a69d866379a44ce3fc21d8d271691f206",
+  "notes": "正式版 v19：修文件查找超长路径整单失败——D 盘深层有个全路径超 260 字符的文件/文件夹，过滤和判顶层两处调 Path.GetFullPath，超长就直接抛、整单失败。改为两处都不调（本来就是全路径，直接比），超长的文件夹跳过继续搜、超长的文件单个记失败，汇总里写跳过几个文件夹。其余与 v18 一致。"
 }

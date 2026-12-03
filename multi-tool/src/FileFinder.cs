@@ -5,7 +5,8 @@
 //   - 后缀多个用分号、逗号或空格隔开，带不带点都行（.py / py），不区分大小写；
 //   - 复制，不移动原文件；不同子文件夹里的同名文件，复制时自动加 _1、_2；
 //   - 目标文件夹在源文件夹里面时，跳过目标文件夹里已有的文件（避免把刚复制的又找出来）；
-//   - 某个子文件夹无权访问（如整盘搜碰到 System Volume Information）时跳过它继续搜，
+//   - 某个子文件夹无权访问（如整盘搜碰到 System Volume Information）或
+//     路径超长（Windows 全路径 260 字符上限）时跳过它继续搜，
 //     只记一笔日志，不整单失败；只有源文件夹本身读不了才报错；
 //   - 符号链接/联接点不跟进，防止死循环。
 
@@ -84,7 +85,12 @@ namespace MultiTool
             while (stack.Count > 0)
             {
                 string dir = stack.Pop();
-                bool isTop = string.Equals(Path.GetFullPath(dir), srcFull,
+                // 注意：这里不能调 Path.GetFullPath(dir)——深层目录全路径超 260 字符时
+                // 它直接抛 PathTooLongException，而且这行在 try 外面，一抛就整单失败
+                // （v18 在 D 盘实测就栽在这上面）。dir 来自栈顶，源文件夹本身就是
+                // sourceDir，去掉末尾斜杠直接比 srcFull 就够了。
+                bool isTop = string.Equals(dir.TrimEnd(Path.DirectorySeparatorChar,
+                    Path.AltDirectorySeparatorChar), srcFull,
                     StringComparison.OrdinalIgnoreCase);
                 string[] files = null;
                 try
@@ -95,7 +101,7 @@ namespace MultiTool
                 {
                     if (isTop) throw new Exception("源文件夹无法读取：" + sourceDir + "（" + ex.Message + "）");
                     skippedDirs++;
-                    if (log != null) log("跳过无权访问的文件夹：" + dir + "（" + ex.Message + "）");
+                    if (log != null) log("跳过文件夹：" + dir + "（" + ex.Message + "）");
                     continue;
                 }
                 all.AddRange(files);
@@ -108,7 +114,7 @@ namespace MultiTool
                 catch (Exception ex)
                 {
                     skippedDirs++;
-                    if (log != null) log("跳过无权访问的文件夹：" + dir + "（" + ex.Message + "）");
+                    if (log != null) log("跳过文件夹：" + dir + "（" + ex.Message + "）");
                     continue;
                 }
                 foreach (string sub in subDirs)
@@ -130,7 +136,10 @@ namespace MultiTool
             foreach (string f in all)
             {
                 // 目标文件夹在源文件夹里面时，跳过目标文件夹里的文件
-                string ff = Path.GetFullPath(f);
+                // 注意：不能对 f 调 Path.GetFullPath——全路径超 260 字符时它直接抛
+                // PathTooLongException，一抛就整单失败（v18 在 D 盘实测就栽在这上面）。
+                // GetFiles 返回的本来就是全路径，直接拿来比就行。
+                string ff = f;
                 if (ff.StartsWith(dstFull + Path.DirectorySeparatorChar,
                         StringComparison.OrdinalIgnoreCase)) continue;
                 string ext = Path.GetExtension(f);

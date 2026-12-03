@@ -55,6 +55,15 @@ class FindTest
         Check("dest-inside second", r3b.Found == 8, "found=" + r3b.Found + " (copies not re-found)");
         Check("dest-inside renamed", r3b.Renamed == 8, "renamed=" + r3b.Renamed);
 
+        // 6) 超长路径不整单失败：深层目录里的 .py 文件全路径超 260 字符
+        //    （测试前由 shell 建好：目录本身约 250 字符，文件名 21 字符，全路径约 272）。
+        //    Windows 上 GetFullPath/Copy 会抛 PathTooLongException；新代码过滤时
+        //    不调 GetFullPath，复制失败按单个文件记，不抛出来。
+        //    Linux 上无 260 限制，拷得过去；Windows 上拷不过、记失败 1 个；两边都不崩。
+        FileFinder.FindCopyResult r6 = FileFinder.FindAndCopy("/tmp/find_test/deep",
+            FileFinder.ParseExtensions("py"), "/tmp/find_test/out6", true, null, null);
+        Check("long path no crash", r6.Found == 1, "found=" + r6.Found + " copied=" + r6.Copied + " failed=" + r6.Failed);
+
         // 4) 空后缀报错
         bool threw = false;
         try { FileFinder.FindAndCopy("/tmp/find_test/src", FileFinder.ParseExtensions(""), "/tmp/find_test/out3", true, null, null); }
