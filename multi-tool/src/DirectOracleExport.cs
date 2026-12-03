@@ -138,6 +138,12 @@ namespace MultiTool
 
         private static string FormatDateTime(DateTime dt)
         {
+            // PL/SQL 里 DATE 值为午夜 00:00:00 时只显示日期部分（ACCDATE 这类），
+            // 导出也只写日期，与 PL/SQL 看到的一致；带时间的照常写全。
+            if (dt.TimeOfDay == TimeSpan.Zero)
+            {
+                return dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            }
             // Python str(datetime)：没小数部分就是 "2025-11-17 14:30:00"，有就是 6 位小数去尾零。
             if (dt.Ticks % 10000000L == 0)
             {

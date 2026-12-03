@@ -1,6 +1,6 @@
 {
-  "version": "v16",
-  "url": "https://github.com/waxtdm/gongju-tools/releases/download/v1.12.0/MultiTool.exe",
-  "sha256": "e9dc9c53873a999b6c392149ab7ffd8a79c5baa252da2554be7e38657395abea",
-  "notes": "正式版 v16：修第 7 页粘贴 SQL 报错——CleanSql 去尾部分号时调了无参 TrimEnd()，在真机 .NET Framework 上找不到这个方法（mcs 编译绑到 Mono 才有的重载），改为 Trim()；同类隐患一并改掉（日期小数去尾零的 TrimEnd('0') 改为显式 char[]）。其余与 v15 一致。"
+  "version": "v17",
+  "url": "https://github.com/waxtdm/gongju-tools/releases/download/v1.13.0/MultiTool.exe",
+  "sha256": "931e016a2ee2dc78a873ee82db63184917463ef84c72d8e0bafff599a1b54cbf",
+  "notes": "正式版 v17：第 7 页直连导出，日期时间为午夜 00:00:00 时只写日期（2026-12-03），与 PL/SQL 里看到的一致，不再写成 2026-12-03 00:00:00；带时间的照常写全。起因：ACCDATE 这类 DATE 列值为午夜，PL/SQL 只显示日期，导出却带 0:00，对不上。其余与 v16 一致。"
 }

@@ -64,6 +64,8 @@ class DirectExportTest
         Check("fmt double 0.1", DirectOracleExport.FormatValue(0.1) == "0.1", DirectOracleExport.FormatValue(0.1));
         Check("fmt datetime", DirectOracleExport.FormatValue(new DateTime(2025, 11, 17, 14, 30, 0)) == "2025-11-17 14:30:00", "");
         Check("fmt datetime frac", DirectOracleExport.FormatValue(new DateTime(2025, 11, 17, 14, 30, 0).AddTicks(1234000)) == "2025-11-17 14:30:00.1234", DirectOracleExport.FormatValue(new DateTime(2025, 11, 17, 14, 30, 0).AddTicks(1234000)));
+        Check("fmt datetime midnight", DirectOracleExport.FormatValue(new DateTime(2026, 12, 3, 0, 0, 0)) == "2026-12-03", DirectOracleExport.FormatValue(new DateTime(2026, 12, 3, 0, 0, 0)));
+        Check("fmt datetime midnight frac", DirectOracleExport.FormatValue(new DateTime(2026, 12, 3, 0, 0, 0).AddTicks(1234000)) == "2026-12-03 00:00:00.1234", DirectOracleExport.FormatValue(new DateTime(2026, 12, 3, 0, 0, 0).AddTicks(1234000)));
         Check("fmt bool", DirectOracleExport.FormatValue(true) == "True", "");
         Check("fmt bytes", DirectOracleExport.FormatValue(new byte[] { 0x61, 0x62 }) == "ab", "");
 
