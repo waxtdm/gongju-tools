@@ -62,7 +62,9 @@ namespace MultiTool
             sql = sql.Trim();
             while (sql.Length > 0 && (sql[sql.Length - 1] == ';' || sql[sql.Length - 1] == '/'))
             {
-                sql = sql.Substring(0, sql.Length - 1).TrimEnd();
+                // 注意：这里只能用 Trim()，不能用无参 TrimEnd()——mcs 编译会绑到 Mono 才有的无参重载，
+                // 真机 .NET Framework 4.8 上没有那个方法，会报“找不到方法：TrimEnd()”（v15 的教训）。
+                sql = sql.Substring(0, sql.Length - 1).Trim();
             }
             if (sql.Length == 0)
             {
@@ -141,7 +143,9 @@ namespace MultiTool
             {
                 return dt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
             }
-            string frac = dt.ToString("ffffff", CultureInfo.InvariantCulture).TrimEnd('0');
+            // TrimEnd 必须显式传 char[]：TrimEnd('0') 会被 mcs 绑到 Mono 才有的单 char 重载，
+            // 真机 .NET Framework 4.8 上没有，会报找不到方法（与上面 TrimEnd() 同一类问题）。
+            string frac = dt.ToString("ffffff", CultureInfo.InvariantCulture).TrimEnd(new char[] { '0' });
             return dt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "." + frac;
         }
 

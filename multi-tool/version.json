@@ -1,6 +1,6 @@
 {
-  "version": "v15",
-  "url": "https://github.com/waxtdm/gongju-tools/releases/download/v1.11.0/MultiTool.exe",
-  "sha256": "deacb3924c2bab54b520cbb8a99e3f80ca2f03f219d56661d128245f4974dc52",
-  "notes": "正式版 v15：新增第 7 页「SQL数据导出（直连）」，复刻第 6 页全部功能（取数导出 / CSV转XLSX / SQL 代码），取数与测试连接改走 C# 直连 Oracle（ODP.NET Managed Driver 19.33.0，支持 11g），不用 Python、不用装 Oracle 客户端；第 6 页保持不变。配置共用同一个 config.ini。"
+  "version": "v16",
+  "url": "https://github.com/waxtdm/gongju-tools/releases/download/v1.12.0/MultiTool.exe",
+  "sha256": "e9dc9c53873a999b6c392149ab7ffd8a79c5baa252da2554be7e38657395abea",
+  "notes": "正式版 v16：修第 7 页粘贴 SQL 报错——CleanSql 去尾部分号时调了无参 TrimEnd()，在真机 .NET Framework 上找不到这个方法（mcs 编译绑到 Mono 才有的重载），改为 Trim()；同类隐患一并改掉（日期小数去尾零的 TrimEnd('0') 改为显式 char[]）。其余与 v15 一致。"
 }
