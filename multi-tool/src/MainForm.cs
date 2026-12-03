@@ -65,7 +65,7 @@ public class MainForm: Form
 {
 // 版本标识（窗口左上角唯一来源）：下次打包只改这一个常量，
 // 只显示在标题栏一行（“多功能工具 vX”），不再另占一行版本条。
-public const string VERSION = "v17";
+public const string VERSION = "v18";
 // ---------- Excel 页控件 ----------
 private RadioButton rbSingle;
 private RadioButton rbFolder;

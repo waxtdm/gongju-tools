@@ -35,6 +35,17 @@ class FindTest
             FileFinder.ParseExtensions("py"), "/tmp/find_test/out2", false, null, null);
         Check("top-only found", r2.Found == 1 && r2.Copied == 1, "found=" + r2.Found);
 
+        // 5) 符号链接目录不跟进：src/link -> sub1（测试前由 shell 建好），
+        //    若跟进会多算 sub1 里的文件、循环链接还会死循环；应仍只找到 8 个。
+        //    必须放在目标在源内的用例之前跑，那两个用例会往 src/collected 里拷文件，
+        //    放后面就数不清了。
+        //    （无权访问的文件夹跳过逻辑与此同路：逐层 try/catch；
+        //    root 下 chmod 000 也拦不住读，故无权访问只靠代码审查，不单测。）
+        FileFinder.FindCopyResult r5 = FileFinder.FindAndCopy("/tmp/find_test/src",
+            FileFinder.ParseExtensions(".py;.js"), "/tmp/find_test/out5", true, null, null);
+        Check("symlink dir skipped", r5.Found == 8 && r5.Copied == 8 && r5.SkippedDirs == 0,
+            "found=" + r5.Found + " skippedDirs=" + r5.SkippedDirs);
+
         // 3) 目标在源文件夹内：第一遍 8 个；第二遍仍只找到 8 个（不把刚复制的又找出来）
         FileFinder.FindCopyResult r3a = FileFinder.FindAndCopy("/tmp/find_test/src",
             FileFinder.ParseExtensions(".py;.js"), "/tmp/find_test/src/collected", true, null, null);

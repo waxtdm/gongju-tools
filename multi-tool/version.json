@@ -1,6 +1,6 @@
 {
-  "version": "v17",
-  "url": "https://github.com/waxtdm/gongju-tools/releases/download/v1.13.0/MultiTool.exe",
-  "sha256": "931e016a2ee2dc78a873ee82db63184917463ef84c72d8e0bafff599a1b54cbf",
-  "notes": "正式版 v17：第 7 页直连导出，日期时间为午夜 00:00:00 时只写日期（2026-12-03），与 PL/SQL 里看到的一致，不再写成 2026-12-03 00:00:00；带时间的照常写全。起因：ACCDATE 这类 DATE 列值为午夜，PL/SQL 只显示日期，导出却带 0:00，对不上。其余与 v16 一致。"
+  "version": "v18",
+  "url": "https://github.com/waxtdm/gongju-tools/releases/download/v1.14.0/MultiTool.exe",
+  "sha256": "2913505996c6fb05bce5f828661f36ae9bb266017cd6e9f7169b80169a1ab309",
+  "notes": "正式版 v18：修文件查找整盘搜失败——搜 D 盘整盘时一碰到无权访问的系统文件夹（如 System Volume Information）就整单报错退出。改为逐层自己走：读不了的文件夹记一笔、跳过它继续搜，只有源文件夹本身读不了才报错；符号链接/联接点不跟进，防止死循环。汇总里会写跳过几个无权访问的文件夹。其余与 v17 一致。"
 }

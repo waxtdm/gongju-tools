@@ -4,7 +4,10 @@
 //   - 递归查子文件夹；
 //   - 后缀多个用分号、逗号或空格隔开，带不带点都行（.py / py），不区分大小写；
 //   - 复制，不移动原文件；不同子文件夹里的同名文件，复制时自动加 _1、_2；
-//   - 目标文件夹在源文件夹里面时，跳过目标文件夹里已有的文件（避免把刚复制的又找出来）。
+//   - 目标文件夹在源文件夹里面时，跳过目标文件夹里已有的文件（避免把刚复制的又找出来）；
+//   - 某个子文件夹无权访问（如整盘搜碰到 System Volume Information）时跳过它继续搜，
+//     只记一笔日志，不整单失败；只有源文件夹本身读不了才报错；
+//   - 符号链接/联接点不跟进，防止死循环。
 
 using System;
 using System.Collections.Generic;
@@ -29,6 +32,7 @@ namespace MultiTool
             public int Skipped;     // 跳过数（目标文件夹里已有的）
             public int Failed;      // 复制失败数
             public List<string> FailedFiles = new List<string>();
+            public int SkippedDirs; // 跳过的文件夹数（无权访问，如 System Volume Information）
             public double ElapsedSeconds;
         }
 
@@ -66,9 +70,61 @@ namespace MultiTool
                 throw new Exception("源文件夹与目标文件夹相同，无法复制");
             Directory.CreateDirectory(destDir);
 
-            // 先找全，再复制（找的时候不改动任何文件）
-            string[] all = Directory.GetFiles(sourceDir, "*.*",
-                recursive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly);
+            // 先找全，再复制（找的时候不改动任何文件）。
+            // 不能用 Directory.GetFiles(..., SearchOption.AllDirectories)：
+            // 整盘搜时一碰到无权访问的文件夹（如 D:\System Volume Information）
+            // 就会抛 UnauthorizedAccessException、整个查找直接失败。
+            // 改成自己逐层走：某个文件夹读不了就记一笔、跳过它继续搜；
+            // 只有源文件夹本身读不了才算失败。
+            // 符号链接/联接点（ReparsePoint）不跟进，防止死循环和重复。
+            List<string> all = new List<string>();
+            int skippedDirs = 0;
+            Stack<string> stack = new Stack<string>();
+            stack.Push(sourceDir);
+            while (stack.Count > 0)
+            {
+                string dir = stack.Pop();
+                bool isTop = string.Equals(Path.GetFullPath(dir), srcFull,
+                    StringComparison.OrdinalIgnoreCase);
+                string[] files = null;
+                try
+                {
+                    files = Directory.GetFiles(dir);
+                }
+                catch (Exception ex)
+                {
+                    if (isTop) throw new Exception("源文件夹无法读取：" + sourceDir + "（" + ex.Message + "）");
+                    skippedDirs++;
+                    if (log != null) log("跳过无权访问的文件夹：" + dir + "（" + ex.Message + "）");
+                    continue;
+                }
+                all.AddRange(files);
+                if (!recursive) continue;
+                string[] subDirs = null;
+                try
+                {
+                    subDirs = Directory.GetDirectories(dir);
+                }
+                catch (Exception ex)
+                {
+                    skippedDirs++;
+                    if (log != null) log("跳过无权访问的文件夹：" + dir + "（" + ex.Message + "）");
+                    continue;
+                }
+                foreach (string sub in subDirs)
+                {
+                    bool isLink = false;
+                    try
+                    {
+                        isLink = (File.GetAttributes(sub) & FileAttributes.ReparsePoint) != 0;
+                    }
+                    catch (Exception)
+                    {
+                        // 读不到属性就按进不去处理，交给下一轮的 GetFiles 去跳过。
+                    }
+                    if (!isLink) stack.Push(sub);
+                }
+            }
             List<string> found = new List<string>();
             bool allExt = extensions.Contains("*");
             foreach (string f in all)
@@ -83,6 +139,7 @@ namespace MultiTool
 
             FindCopyResult res = new FindCopyResult();
             res.Found = found.Count;
+            res.SkippedDirs = skippedDirs;
             for (int i = 0; i < found.Count; i++)
             {
                 string src = found[i];
@@ -123,6 +180,7 @@ namespace MultiTool
                 log("找完：共找到 " + res.Found + " 个文件，复制成功 " + res.Copied + " 个"
                     + (res.Renamed > 0 ? "（其中 " + res.Renamed + " 个同名，自动加了后缀）" : "")
                     + (res.Failed > 0 ? "，失败 " + res.Failed + " 个" : "")
+                    + (res.SkippedDirs > 0 ? "，跳过 " + res.SkippedDirs + " 个无权访问的文件夹" : "")
                     + "，用时 " + ExcelMatcher.HumanizeDuration(res.ElapsedSeconds));
             }
             return res;
@@ -328,6 +386,7 @@ namespace MultiTool
                         string msg = "完成：找到 " + res.Found + " 个文件，复制成功 " + res.Copied + " 个"
                             + (res.Renamed > 0 ? "（其中 " + res.Renamed + " 个同名，自动加了后缀）" : "")
                             + (res.Failed > 0 ? "，失败 " + res.Failed + " 个" : "")
+                            + (res.SkippedDirs > 0 ? "，跳过 " + res.SkippedDirs + " 个无权访问的文件夹" : "")
                             + "。\r\n保存位置：\r\n" + dst;
                         MessageBox.Show(msg, "查找复制完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     }));
