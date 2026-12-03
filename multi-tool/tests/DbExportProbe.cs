@@ -1,4 +1,4 @@
-// 取数导出页探针：6 标签页 + EXE 同名文件夹（创建/旧文件迁入/已在文件夹内不套层）+ PY 释放 + 默认脚本路径 + 保存配置落点 + CSV 转 XLSX（不拆分/按列拆分）+ 配置读写 + 日志拉伸。
+// 取数导出页探针：7 标签页 + EXE 同名文件夹（创建/旧文件迁入/已在文件夹内不套层）+ PY 释放 + 默认脚本路径 + 保存配置落点 + CSV 转 XLSX（不拆分/按列拆分）+ 配置读写 + 日志拉伸 + 直连页（共用 config.ini、不丢第 6 页的键、无 PY/客户端目录字段）。
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -47,11 +47,12 @@ public class DbExportProbe
         MainForm f = new MainForm();
         f.Show();
         Application.DoEvents();
-        Check("title v14", f.Text == "多功能工具 v14", "title=" + f.Text);
+        Check("title v15", f.Text == "多功能工具 v15", "title=" + f.Text);
         TabControl tabs = null;
         foreach (Control c in f.Controls) if (c is TabControl) tabs = (TabControl)c;
-        Check("6 tabs", tabs.TabPages.Count == 6, "count=" + tabs.TabPages.Count);
+        Check("7 tabs", tabs.TabPages.Count == 7, "count=" + tabs.TabPages.Count);
         Check("tab6 text", tabs.TabPages[5].Text == "SQL数据导出 \u25BC", "text=" + tabs.TabPages[5].Text);
+        Check("tab7 text", tabs.TabPages[6].Text == "SQL数据导出（直连）", "text=" + tabs.TabPages[6].Text);
         tabs.SelectedIndex = 5;
         Application.DoEvents();
 
@@ -144,6 +145,51 @@ public class DbExportProbe
         object ini3 = readIni.Invoke(page, new object[] { tmpIni });
         string u = (string)iniGet.Invoke(page, new object[] { ini3, "Database", "User", "" });
         Check("ini roundtrip", u == "plainuser", "u=" + u);
+
+        // ---- 第 7 页（直连）：共用同一个 config.ini，保存时不丢第 6 页的键 ----
+        tabs.SelectedIndex = 6;
+        Application.DoEvents();
+        object pageD = typeof(MainForm).GetField("dbExportDirectPage", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(f);
+        Type td = pageD.GetType();
+        Check("direct page class", td.Name == "DbExportDirectPage", td.Name);
+        Check("direct has no txtClientDir", td.GetField("txtClientDir", BindingFlags.NonPublic | BindingFlags.Instance) == null, "");
+        Check("direct has no txtScript", td.GetField("txtScript", BindingFlags.NonPublic | BindingFlags.Instance) == null, "");
+        TextBox txtUserD = (TextBox)td.GetField("txtUser", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(pageD);
+        Check("direct shares dsn default", ((TextBox)td.GetField("txtDsn", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(pageD)).Text == "172.16.18.13:1521/hydeehx", "");
+        // 先在 config.ini 里放好第 6 页的两个键，再调第 7 页保存，确认还在
+        string cfgPath = Path.Combine(dataDir, "config.ini");
+        MethodInfo readIniD = td.GetMethod("ReadIni", BindingFlags.NonPublic | BindingFlags.Instance);
+        MethodInfo iniGetD = td.GetMethod("IniGet", BindingFlags.NonPublic | BindingFlags.Instance);
+        MethodInfo iniSetD = td.GetMethod("IniSet", BindingFlags.NonPublic | BindingFlags.Instance);
+        MethodInfo writeIniD = td.GetMethod("WriteIni", BindingFlags.NonPublic | BindingFlags.Instance);
+        MethodInfo unprotectD = td.GetMethod("UnprotectText", BindingFlags.NonPublic | BindingFlags.Instance);
+        object iniPre = readIniD.Invoke(pageD, new object[] { cfgPath });
+        iniSetD.Invoke(pageD, new object[] { iniPre, "Database", "ClientDir", "C:\\keep\\client" });
+        iniSetD.Invoke(pageD, new object[] { iniPre, "Paths", "LastScript", Path.Combine(dataDir, pyName) });
+        writeIniD.Invoke(pageD, new object[] { cfgPath, iniPre });
+        TextBox txtPwdD = (TextBox)td.GetField("txtPassword", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(pageD);
+        TextBox txtDsnD = (TextBox)td.GetField("txtDsn", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(pageD);
+        txtUserD.Text = "directuser";
+        txtPwdD.Text = "pw456";
+        txtDsnD.Text = "1.2.3.4:1521/svc";
+        MethodInfo saveD = td.GetMethod("BtnSave_Click", BindingFlags.NonPublic | BindingFlags.Instance);
+        saveD.Invoke(pageD, new object[] { null, EventArgs.Empty });
+        Application.DoEvents();
+        object iniD = readIniD.Invoke(pageD, new object[] { cfgPath });
+        string cdD = (string)iniGetD.Invoke(pageD, new object[] { iniD, "Database", "ClientDir", "" });
+        string lsD = (string)iniGetD.Invoke(pageD, new object[] { iniD, "Paths", "LastScript", "" });
+        Check("direct save keeps ClientDir", cdD == "C:\\keep\\client", cdD);
+        Check("direct save keeps LastScript", lsD.Length > 0 && lsD.EndsWith(pyName), lsD);
+        string uD = (string)unprotectD.Invoke(pageD, new object[] { (string)iniGetD.Invoke(pageD, new object[] { iniD, "Database", "User", "" }) });
+        Check("direct save writes user", uD == "directuser", "u=" + uD);
+        // 直连页日志框同样跟随窗口拉伸
+        TextBox txtLogD = (TextBox)td.GetField("txtLog", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(pageD);
+        int wD0 = txtLogD.Width, hD0 = txtLogD.Height;
+        f.ClientSize = new Size(1100, 950);
+        Application.DoEvents();
+        Check("direct run log stretches", txtLogD.Width > wD0 && txtLogD.Height > hD0, wD0 + "x" + hD0 + " -> " + txtLogD.Width + "x" + txtLogD.Height);
+        f.ClientSize = new Size(880, 780);
+        Application.DoEvents();
 
         // DPAPI 在 Linux 沙箱里不可用是预期（Windows 上可用）；只报结果，不算失败
         try

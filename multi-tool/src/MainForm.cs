@@ -41,7 +41,7 @@ string[] embedded = new string[]
 {
 "NPOI.dll", "NPOI.OOXML.dll", "NPOI.OpenXml4Net.dll",
 "NPOI.OpenXmlFormats.dll", "ICSharpCode.SharpZipLib.dll",
-"BouncyCastle.Crypto.dll"
+"BouncyCastle.Crypto.dll", "Oracle.ManagedDataAccess.dll"
 };
 foreach (string res in embedded)
 {
@@ -65,7 +65,7 @@ public class MainForm: Form
 {
 // 版本标识（窗口左上角唯一来源）：下次打包只改这一个常量，
 // 只显示在标题栏一行（“多功能工具 vX”），不再另占一行版本条。
-public const string VERSION = "v14";
+public const string VERSION = "v15";
 // ---------- Excel 页控件 ----------
 private RadioButton rbSingle;
 private RadioButton rbFolder;
@@ -82,6 +82,7 @@ private Button btnReset;
 private ProgressBar bar;
 private TextBox txtLog;
 private DbExportPage dbExportPage;
+private DbExportDirectPage dbExportDirectPage;
 private string structurePath = ""; // 用哪个文件来读工作表/表头（批量时=文件夹里的第一个文件）
 private IWorkbook cachedWb = null; // 单文件模式下已加载好的工作簿：选表/表头走流式读不占它，
 private string cachedPath = "";    // 开始比对时只加载一次，换容差重跑直接复用，换文件时释放
@@ -133,12 +134,14 @@ TabPage pgMerge = new TabPage("图片合并");
 TabPage pgSplitExcel = new TabPage("Excel/CSV拆表");
 TabPage pgFileFind = new TabPage("文件查找");
 TabPage pgDbExport = new TabPage("SQL数据导出 \u25BC");
+TabPage pgDbDirect = new TabPage("SQL数据导出（直连）");
 tabs.TabPages.Add(pgExcel);
 tabs.TabPages.Add(pgSplit);
 tabs.TabPages.Add(pgMerge);
 tabs.TabPages.Add(pgSplitExcel);
 tabs.TabPages.Add(pgFileFind);
 tabs.TabPages.Add(pgDbExport);
+tabs.TabPages.Add(pgDbDirect);
 
 BuildExcelPage(pgExcel);
 ImageToolPages img = new ImageToolPages();
@@ -150,7 +153,9 @@ FileFinderPage find = new FileFinderPage();
 find.BuildFileFinderPage(pgFileFind);
 dbExportPage = new DbExportPage();
 dbExportPage.BuildExportPage(pgDbExport);
-this.FormClosing += delegate { if (dbExportPage != null) dbExportPage.OnMainFormClosing(); };
+dbExportDirectPage = new DbExportDirectPage();
+dbExportDirectPage.BuildDirectExportPage(pgDbDirect);
+this.FormClosing += delegate { if (dbExportPage != null) dbExportPage.OnMainFormClosing(); if (dbExportDirectPage != null) dbExportDirectPage.OnMainFormClosing(); };
 
 AddPair();
 AddPair();

@@ -12,7 +12,7 @@ if not exist "%CSC%" (
   pause
   exit /b 1
 )
-for %%D in (NPOI.dll NPOI.OOXML.dll NPOI.OpenXml4Net.dll NPOI.OpenXmlFormats.dll ICSharpCode.SharpZipLib.dll BouncyCastle.Crypto.dll) do (
+for %%D in (NPOI.dll NPOI.OOXML.dll NPOI.OpenXml4Net.dll NPOI.OpenXmlFormats.dll ICSharpCode.SharpZipLib.dll BouncyCastle.Crypto.dll Oracle.ManagedDataAccess.dll) do (
   if not exist "lib\%%D" (
     echo [ERROR] Missing lib\%%D >> "%LOG%"
     echo [ERROR] Missing lib\%%D - NPOI dlls must sit in the lib folder.
@@ -29,7 +29,7 @@ if not exist "res\DbExportScript.py" (
   exit /b 1
 )
 echo Building MultiTool.exe ...
-"%CSC%" /nologo /target:winexe /out:MultiTool.exe src\MainForm.cs src\ExcelMatcher.cs src\ImagePages.cs src\Splitter.cs src\FileFinder.cs src\DbExportPage.cs src\Updater.cs src\UpdatePromptForm.cs /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Xml.dll /reference:System.Security.dll /reference:lib\NPOI.dll /reference:lib\NPOI.OOXML.dll /reference:lib\NPOI.OpenXml4Net.dll /reference:lib\NPOI.OpenXmlFormats.dll /reference:lib\ICSharpCode.SharpZipLib.dll /reference:lib\BouncyCastle.Crypto.dll /resource:lib\NPOI.dll,NPOI.dll /resource:lib\NPOI.OOXML.dll,NPOI.OOXML.dll /resource:lib\NPOI.OpenXml4Net.dll,NPOI.OpenXml4Net.dll /resource:lib\NPOI.OpenXmlFormats.dll,NPOI.OpenXmlFormats.dll /resource:lib\ICSharpCode.SharpZipLib.dll,ICSharpCode.SharpZipLib.dll /resource:lib\BouncyCastle.Crypto.dll,BouncyCastle.Crypto.dll /resource:res\DbExportScript.py,DbExportScript.py >> "%LOG%" 2>&1
+"%CSC%" /nologo /target:winexe /out:MultiTool.exe src\MainForm.cs src\ExcelMatcher.cs src\ImagePages.cs src\Splitter.cs src\FileFinder.cs src\DbExportPage.cs src\DbExportDirectPage.cs src\DirectOracleExport.cs src\Updater.cs src\UpdatePromptForm.cs /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Xml.dll /reference:System.Security.dll /reference:System.Data.dll /reference:lib\NPOI.dll /reference:lib\NPOI.OOXML.dll /reference:lib\NPOI.OpenXml4Net.dll /reference:lib\NPOI.OpenXmlFormats.dll /reference:lib\ICSharpCode.SharpZipLib.dll /reference:lib\BouncyCastle.Crypto.dll /reference:lib\Oracle.ManagedDataAccess.dll /resource:lib\NPOI.dll,NPOI.dll /resource:lib\NPOI.OOXML.dll,NPOI.OOXML.dll /resource:lib\NPOI.OpenXml4Net.dll,NPOI.OpenXml4Net.dll /resource:lib\NPOI.OpenXmlFormats.dll,NPOI.OpenXmlFormats.dll /resource:lib\ICSharpCode.SharpZipLib.dll,ICSharpCode.SharpZipLib.dll /resource:lib\BouncyCastle.Crypto.dll,BouncyCastle.Crypto.dll /resource:lib\Oracle.ManagedDataAccess.dll,Oracle.ManagedDataAccess.dll /resource:res\DbExportScript.py,DbExportScript.py >> "%LOG%" 2>&1
 if errorlevel 1 (
   echo.
   echo [ERROR] Build failed. See build.log for details.

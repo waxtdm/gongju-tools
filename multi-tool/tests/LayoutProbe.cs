@@ -1,4 +1,4 @@
-// 布局检查：6 个标签页 + 文件查找页关键控件都在位 + 取数导出页关键控件都在位。
+// 布局检查：7 个标签页 + 文件查找页关键控件都在位 + 取数导出页关键控件都在位 + 直连页关键控件都在位（且没有 PY 文件/客户端目录）。
 using System;
 using System.Windows.Forms;
 using MultiTool;
@@ -34,6 +34,13 @@ class LayoutProbe
         string[] dbKeys = { "数据库配置", "PY 文件", "开始取数", "CSV转XLSX", "SQL 代码" };
         foreach (string k in dbKeys)
             Console.WriteLine((Find(pgDb, k) ? "OK   " : "FAIL ") + "取数导出页有「" + k + "」");
+        TabPage pgDirect = tabs.TabPages[6];
+        string[] directKeys = { "数据库配置", "开始取数", "CSV转XLSX", "SQL 代码" };
+        foreach (string k in directKeys)
+            Console.WriteLine((Find(pgDirect, k) ? "OK   " : "FAIL ") + "直连页有「" + k + "」");
+        string[] directNoKeys = { "PY 文件", "客户端目录" };
+        foreach (string k in directNoKeys)
+            Console.WriteLine((!Find(pgDirect, k) ? "OK   " : "FAIL ") + "直连页没有「" + k + "」");
         TabPage pgExcel = tabs.TabPages[0];
         Console.WriteLine((Find(pgExcel, "检查更新") ? "OK   " : "FAIL ") + "Excel比对页有「检查更新」");
         f.Close();
