@@ -1,6 +1,6 @@
 {
-  "version": "v19",
-  "url": "https://github.com/waxtdm/gongju-tools/releases/download/v1.15.0/MultiTool.exe",
-  "sha256": "468e1b24ecf59a49213254084567631a69d866379a44ce3fc21d8d271691f206",
-  "notes": "正式版 v19：修文件查找超长路径整单失败——D 盘深层有个全路径超 260 字符的文件/文件夹，过滤和判顶层两处调 Path.GetFullPath，超长就直接抛、整单失败。改为两处都不调（本来就是全路径，直接比），超长的文件夹跳过继续搜、超长的文件单个记失败，汇总里写跳过几个文件夹。其余与 v18 一致。"
+  "version": "v20",
+  "url": "https://github.com/waxtdm/gongju-tools/releases/download/v1.16.0/MultiTool.exe",
+  "sha256": "91a93a5c8e6005935239016e6e38c53d3b80a3db2eb2e6a6fd2be6799a0f45a9",
+  "notes": "正式版 v20：图片分切、图片合并并进「图片处理」主标签（内含分切/合并/底色变白三个子页，和 SQL 数据导出一样处理），主标签从 7 个变 6 个；新增「底色变白」：手机拍的照片底色有阴影、发灰，处理成纯白底，深色文字原样不动（亮度 >= 阈值 190 变纯白，<= 140 不动，中间按比例往白里推；阈值可改，越小底越白、太小会洗掉浅色字）。分切/合并逻辑没改。其余与 v19 一致。"
 }

@@ -1,6 +1,7 @@
 // 多功能工具 — 主窗体
-// 三个标签页：Excel比对（Python V5 的 C# 重写版）、图片分切、图片合并。
-// 图片两页的代码在 ImagePages.cs 里，从 ImageTool.cs 原样复用。
+// 六个标签页：Excel比对（Python V5 的 C# 重写版）、图片处理（分切 / 合并 / 底色变白三个子页）、
+// Excel/CSV拆表、文件查找、SQL数据导出（3 子页）、SQL数据导出（直连）（3 子页）。
+// 图片三页的代码在 ImagePages.cs 里，从 ImageTool.cs 原样复用。
 // 编译：Windows 上双击 build.bat（调用 csc.exe）；NPOI 的 dll 以内嵌资源打进 EXE，
 // 运行时通过 AssemblyResolve 从自身资源里加载，所以最终只有一个 EXE，双击就能用。
 
@@ -65,7 +66,7 @@ public class MainForm: Form
 {
 // 版本标识（窗口左上角唯一来源）：下次打包只改这一个常量，
 // 只显示在标题栏一行（“多功能工具 vX”），不再另占一行版本条。
-public const string VERSION = "v19";
+public const string VERSION = "v20";
 // ---------- Excel 页控件 ----------
 private RadioButton rbSingle;
 private RadioButton rbFolder;
@@ -129,15 +130,13 @@ tabs.Dock = DockStyle.Fill;
 Controls.Add(tabs);
 
 TabPage pgExcel = new TabPage("Excel比对");
-TabPage pgSplit = new TabPage("图片分切");
-TabPage pgMerge = new TabPage("图片合并");
+TabPage pgImage = new TabPage("图片处理");
 TabPage pgSplitExcel = new TabPage("Excel/CSV拆表");
 TabPage pgFileFind = new TabPage("文件查找");
 TabPage pgDbExport = new TabPage("SQL数据导出 \u25BC");
 TabPage pgDbDirect = new TabPage("SQL数据导出（直连）");
 tabs.TabPages.Add(pgExcel);
-tabs.TabPages.Add(pgSplit);
-tabs.TabPages.Add(pgMerge);
+tabs.TabPages.Add(pgImage);
 tabs.TabPages.Add(pgSplitExcel);
 tabs.TabPages.Add(pgFileFind);
 tabs.TabPages.Add(pgDbExport);
@@ -145,8 +144,7 @@ tabs.TabPages.Add(pgDbDirect);
 
 BuildExcelPage(pgExcel);
 ImageToolPages img = new ImageToolPages();
-img.BuildSplitPage(pgSplit);
-img.BuildMergePage(pgMerge);
+img.BuildImagePage(pgImage);
 SplitToolPage split = new SplitToolPage();
 split.BuildSplitPage(pgSplitExcel);
 FileFinderPage find = new FileFinderPage();

@@ -1,9 +1,10 @@
-// 图片分切 / 合并两页（从 ImageTool.cs 原样复用，只改了类名和入口）
+// 图片处理（一个主标签页，内含三个子页，和 SQL 数据导出一样处理）
 // 功能：
 //   1. 分切：把一张图片按上下 / 左右切成两张，去背景杂色并提亮文字，不改变分辨率
 //   2. 合并：把 2 张以上图片按上下 / 左右拼成一张 A5 大小（300DPI），方便打印
+//   3. 底色变白：手机拍的照片底色有阴影、发灰，处理成纯白底，深色文字原样不动
 // 注意：分切/合并的逻辑一个字没改，只把原来 MainForm 里的两页抽成了这个类，
-//      由多功能工具的主窗体挂到 TabControl 上。
+//      由多功能工具的主窗体挂到 TabControl 上；v20 起三页并进「图片处理」主标签。
 
 using System;
 using System.Diagnostics;
@@ -38,9 +39,37 @@ namespace MultiTool
         private Label lblMergeStatus;
         private string mergeOutDir = "";
 
+        // ---------- 底色变白页控件 ----------
+        private ListBox lstWhiten;
+        private TextBox txtWhitenThreshold;
+        private TextBox txtWhitenOut;
+        private TextBox txtWhitenResult;
+        private Label lblWhitenStatus;
+        private string whitenOutDir = "";
+
         // A5 纸张（300DPI）：竖版 1748 x 2480，横版 2480 x 1748
         private const int A5_W = 1748;
         private const int A5_H = 2480;
+
+        // ============================================================
+        // 图片处理主标签页：三个子页（分切 / 合并 / 底色变白）
+        // ============================================================
+        public void BuildImagePage(TabPage page)
+        {
+            TabControl tabs = new TabControl();
+            tabs.Dock = DockStyle.Fill;
+            page.Controls.Add(tabs);
+
+            TabPage pgSplit = new TabPage("图片分切");
+            TabPage pgMerge = new TabPage("图片合并");
+            TabPage pgWhiten = new TabPage("底色变白");
+            tabs.TabPages.Add(pgSplit);
+            tabs.TabPages.Add(pgMerge);
+            tabs.TabPages.Add(pgWhiten);
+            BuildSplitPage(pgSplit);
+            BuildMergePage(pgMerge);
+            BuildWhitenPage(pgWhiten);
+        }
 
         // ============================================================
         // 分切页
@@ -584,6 +613,242 @@ namespace MultiTool
         }
 
         // ============================================================
+        // 底色变白页
+        // ============================================================
+        public void BuildWhitenPage(TabPage page)
+        {
+            Label lb1 = new Label();
+            lb1.Text = "待处理图片：";
+            lb1.Location = new Point(16, 20);
+            lb1.Size = new Size(90, 20);
+            page.Controls.Add(lb1);
+
+            lstWhiten = new ListBox();
+            lstWhiten.Location = new Point(110, 16);
+            lstWhiten.Size = new Size(420, 112);
+            page.Controls.Add(lstWhiten);
+
+            Button btnAdd = new Button();
+            btnAdd.Text = "添加图片";
+            btnAdd.Location = new Point(540, 16);
+            btnAdd.Size = new Size(110, 26);
+            btnAdd.Click += BtnAddWhiten_Click;
+            page.Controls.Add(btnAdd);
+
+            Button btnRemove = new Button();
+            btnRemove.Text = "移除选中";
+            btnRemove.Location = new Point(540, 52);
+            btnRemove.Size = new Size(110, 26);
+            btnRemove.Click += BtnRemoveWhiten_Click;
+            page.Controls.Add(btnRemove);
+
+            Button btnClear = new Button();
+            btnClear.Text = "清空";
+            btnClear.Location = new Point(540, 88);
+            btnClear.Size = new Size(110, 26);
+            btnClear.Click += BtnClearWhiten_Click;
+            page.Controls.Add(btnClear);
+
+            Label lb2 = new Label();
+            lb2.Text = "白化阈值：";
+            lb2.Location = new Point(16, 146);
+            lb2.Size = new Size(90, 20);
+            page.Controls.Add(lb2);
+
+            txtWhitenThreshold = new TextBox();
+            txtWhitenThreshold.Location = new Point(110, 142);
+            txtWhitenThreshold.Size = new Size(60, 24);
+            txtWhitenThreshold.Text = "190";
+            page.Controls.Add(txtWhitenThreshold);
+
+            Label lbHint = new Label();
+            lbHint.Text = "亮度高于这个值变纯白，低于的文字原样不动。数值越小底越白，太小会把浅色字也洗白；默认 190。";
+            lbHint.Location = new Point(180, 146);
+            lbHint.Size = new Size(470, 20);
+            lbHint.ForeColor = Color.Gray;
+            page.Controls.Add(lbHint);
+
+            Label lb3 = new Label();
+            lb3.Text = "输出文件夹：";
+            lb3.Location = new Point(16, 182);
+            lb3.Size = new Size(90, 20);
+            page.Controls.Add(lb3);
+
+            txtWhitenOut = new TextBox();
+            txtWhitenOut.Location = new Point(110, 178);
+            txtWhitenOut.Size = new Size(420, 24);
+            txtWhitenOut.ReadOnly = true;
+            page.Controls.Add(txtWhitenOut);
+
+            Button btnPickOut = new Button();
+            btnPickOut.Text = "选择文件夹";
+            btnPickOut.Location = new Point(540, 177);
+            btnPickOut.Size = new Size(110, 26);
+            btnPickOut.Click += BtnPickWhitenOut_Click;
+            page.Controls.Add(btnPickOut);
+
+            Button btnWhiten = new Button();
+            btnWhiten.Text = "开始处理";
+            btnWhiten.Location = new Point(110, 218);
+            btnWhiten.Size = new Size(140, 34);
+            btnWhiten.Click += BtnWhiten_Click;
+            page.Controls.Add(btnWhiten);
+
+            Label lbHint2 = new Label();
+            lbHint2.Text = "只动亮色底色（纸面阴影、灰底），深色文字不动；输出文件名加 _白底。";
+            lbHint2.Location = new Point(270, 227);
+            lbHint2.Size = new Size(380, 20);
+            lbHint2.ForeColor = Color.Gray;
+            page.Controls.Add(lbHint2);
+
+            Label lb4 = new Label();
+            lb4.Text = "保存路径：";
+            lb4.Location = new Point(16, 268);
+            lb4.Size = new Size(90, 20);
+            page.Controls.Add(lb4);
+
+            txtWhitenResult = new TextBox();
+            txtWhitenResult.Location = new Point(110, 264);
+            txtWhitenResult.Size = new Size(540, 48);
+            txtWhitenResult.Multiline = true;
+            txtWhitenResult.ReadOnly = true;
+            txtWhitenResult.ScrollBars = ScrollBars.Vertical;
+            page.Controls.Add(txtWhitenResult);
+
+            Button btnOpenDir = new Button();
+            btnOpenDir.Text = "打开文件夹";
+            btnOpenDir.Location = new Point(110, 324);
+            btnOpenDir.Size = new Size(140, 30);
+            btnOpenDir.Click += BtnOpenWhitenDir_Click;
+            page.Controls.Add(btnOpenDir);
+
+            lblWhitenStatus = new Label();
+            lblWhitenStatus.Text = "";
+            lblWhitenStatus.Location = new Point(270, 330);
+            lblWhitenStatus.Size = new Size(380, 20);
+            page.Controls.Add(lblWhitenStatus);
+        }
+
+        private void BtnAddWhiten_Click(object sender, EventArgs e)
+        {
+            OpenFileDialog dlg = new OpenFileDialog();
+            dlg.Title = "选择要处理底色的图片（可多选）";
+            dlg.Filter = "图片文件|*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.tif;*.tiff|所有文件|*.*";
+            dlg.Multiselect = true;
+            if (dlg.ShowDialog() == DialogResult.OK)
+            {
+                foreach (string f in dlg.FileNames)
+                {
+                    if (!lstWhiten.Items.Contains(f))
+                    {
+                        lstWhiten.Items.Add(f);
+                    }
+                }
+                // 输出文件夹默认填第一张图所在文件夹
+                if (txtWhitenOut.Text.Trim() == "" && lstWhiten.Items.Count > 0)
+                {
+                    txtWhitenOut.Text = Path.GetDirectoryName(lstWhiten.Items[0].ToString());
+                }
+            }
+        }
+
+        private void BtnRemoveWhiten_Click(object sender, EventArgs e)
+        {
+            if (lstWhiten.SelectedIndex >= 0)
+            {
+                lstWhiten.Items.RemoveAt(lstWhiten.SelectedIndex);
+            }
+        }
+
+        private void BtnClearWhiten_Click(object sender, EventArgs e)
+        {
+            lstWhiten.Items.Clear();
+        }
+
+        private void BtnPickWhitenOut_Click(object sender, EventArgs e)
+        {
+            FolderBrowserDialog dlg = new FolderBrowserDialog();
+            dlg.Description = "选择处理后图片的保存文件夹";
+            if (txtWhitenOut.Text.Trim() != "" && Directory.Exists(txtWhitenOut.Text.Trim()))
+            {
+                dlg.SelectedPath = txtWhitenOut.Text.Trim();
+            }
+            if (dlg.ShowDialog() == DialogResult.OK)
+            {
+                txtWhitenOut.Text = dlg.SelectedPath;
+            }
+        }
+
+        private void BtnWhiten_Click(object sender, EventArgs e)
+        {
+            if (lstWhiten.Items.Count < 1)
+            {
+                MessageBox.Show("请先添加至少 1 张图片。", "提示");
+                return;
+            }
+            string outDir = txtWhitenOut.Text.Trim();
+            if (outDir == "" || !Directory.Exists(outDir))
+            {
+                MessageBox.Show("请先选择输出文件夹。", "提示");
+                return;
+            }
+            int threshold = 190;
+            if (!int.TryParse(txtWhitenThreshold.Text.Trim(), out threshold)
+                || threshold < 0 || threshold > 255)
+            {
+                MessageBox.Show("白化阈值请填 0 到 255 之间的整数。", "提示");
+                return;
+            }
+
+            try
+            {
+                lblWhitenStatus.Text = "正在处理…";
+                Application.DoEvents();
+
+                int n = lstWhiten.Items.Count;
+                int done = 0;
+                System.Text.StringBuilder sb = new System.Text.StringBuilder();
+                foreach (string f in lstWhiten.Items)
+                {
+                    string name = Path.GetFileNameWithoutExtension(f);
+                    string path = Path.Combine(outDir, name + "_白底.jpg");
+                    using (Bitmap img0 = new Bitmap(f))
+                    using (Bitmap img = To24bpp(img0))
+                    using (Bitmap white = WhitenBackground(img, threshold))
+                    {
+                        SaveJpeg(white, path, 92);
+                    }
+                    if (sb.Length > 0) sb.Append("\r\n");
+                    sb.Append(path);
+                    done++;
+                    lblWhitenStatus.Text = "正在处理 " + done + "/" + n + "…";
+                    Application.DoEvents();
+                }
+
+                whitenOutDir = outDir;
+                txtWhitenResult.Text = sb.ToString();
+                lblWhitenStatus.Text = "完成：已处理 " + done + " 张，底色变白，文字不动。";
+            }
+            catch (Exception ex)
+            {
+                lblWhitenStatus.Text = "处理失败。";
+                MessageBox.Show("处理失败：" + ex.Message, "出错", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private void BtnOpenWhitenDir_Click(object sender, EventArgs e)
+        {
+            if (whitenOutDir != "" && Directory.Exists(whitenOutDir))
+            {
+                Process.Start(whitenOutDir);
+            }
+            else
+            {
+                MessageBox.Show("还没有处理结果，先点“开始处理”。", "提示");
+            }
+        }
+
+        // ============================================================
         // 图像处理
         // ============================================================
 
@@ -638,6 +903,64 @@ namespace MultiTool
                         dbuf[j] = Level(b);
                         dbuf[j + 1] = Level(g);
                         dbuf[j + 2] = Level(r);
+                    }
+                }
+            }
+            Marshal.Copy(dbuf, 0, dd.Scan0, bytes);
+            src.UnlockBits(sd);
+            dst.UnlockBits(dd);
+            return dst;
+        }
+
+        // 底色变白：只动亮色（纸面阴影、灰底），深色文字原样不动。
+        // 亮度 L >= 阈值 -> 纯白；L <= 阈值 - 50 -> 不动；中间按比例往白里推。
+        // 注意和分切的 EnhanceText 区别：EnhanceText 的色阶拉伸会把灰色阴影拉得更暗，
+        // 这里不拉伸、只往白里推，所以阴影能变白、文字不受影响。
+        public static Bitmap WhitenBackground(Bitmap src, int threshold)
+        {
+            const int feather = 50;
+            Bitmap dst = new Bitmap(src.Width, src.Height, PixelFormat.Format24bppRgb);
+            Rectangle rect = new Rectangle(0, 0, src.Width, src.Height);
+            BitmapData sd = src.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+            BitmapData dd = dst.LockBits(rect, ImageLockMode.WriteOnly, PixelFormat.Format24bppRgb);
+            int strideS = sd.Stride;
+            int strideD = dd.Stride;
+            int bytes = strideS * src.Height;
+            byte[] sbuf = new byte[bytes];
+            byte[] dbuf = new byte[bytes];
+            Marshal.Copy(sd.Scan0, sbuf, 0, bytes);
+            int low = threshold - feather;
+            for (int y = 0; y < src.Height; y++)
+            {
+                int rs = y * strideS;
+                int rd = y * strideD;
+                for (int x = 0; x < src.Width; x++)
+                {
+                    int i = rs + x * 3;
+                    int j = rd + x * 3;
+                    int b = sbuf[i];
+                    int g = sbuf[i + 1];
+                    int r = sbuf[i + 2];
+                    int lum = (r * 299 + g * 587 + b * 114) / 1000;
+                    if (lum >= threshold)
+                    {
+                        dbuf[j] = 255;
+                        dbuf[j + 1] = 255;
+                        dbuf[j + 2] = 255;
+                    }
+                    else if (lum <= low)
+                    {
+                        dbuf[j] = (byte)b;
+                        dbuf[j + 1] = (byte)g;
+                        dbuf[j + 2] = (byte)r;
+                    }
+                    else
+                    {
+                        // 过渡带：按 (lum - low) / feather 的比例往白里推
+                        int f = lum - low;
+                        dbuf[j] = (byte)(b + (255 - b) * f / feather);
+                        dbuf[j + 1] = (byte)(g + (255 - g) * f / feather);
+                        dbuf[j + 2] = (byte)(r + (255 - r) * f / feather);
                     }
                 }
             }

@@ -1,4 +1,4 @@
-// 取数导出页探针：7 标签页 + EXE 同名文件夹（创建/旧文件迁入/已在文件夹内不套层）+ PY 释放 + 默认脚本路径 + 保存配置落点 + CSV 转 XLSX（不拆分/按列拆分）+ 配置读写 + 日志拉伸 + 直连页（共用 config.ini、不丢第 6 页的键、无 PY/客户端目录字段）。
+// 取数导出页探针：6 标签页 + EXE 同名文件夹（创建/旧文件迁入/已在文件夹内不套层）+ PY 释放 + 默认脚本路径 + 保存配置落点 + CSV 转 XLSX（不拆分/按列拆分）+ 配置读写 + 日志拉伸 + 直连页（共用 config.ini、不丢第 6 页的键、无 PY/客户端目录字段）。
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -47,13 +47,13 @@ public class DbExportProbe
         MainForm f = new MainForm();
         f.Show();
         Application.DoEvents();
-        Check("title v19", f.Text == "多功能工具 v19", "title=" + f.Text);
+        Check("title v20", f.Text == "多功能工具 v20", "title=" + f.Text);
         TabControl tabs = null;
         foreach (Control c in f.Controls) if (c is TabControl) tabs = (TabControl)c;
-        Check("7 tabs", tabs.TabPages.Count == 7, "count=" + tabs.TabPages.Count);
-        Check("tab6 text", tabs.TabPages[5].Text == "SQL数据导出 \u25BC", "text=" + tabs.TabPages[5].Text);
-        Check("tab7 text", tabs.TabPages[6].Text == "SQL数据导出（直连）", "text=" + tabs.TabPages[6].Text);
-        tabs.SelectedIndex = 5;
+        Check("6 tabs", tabs.TabPages.Count == 6, "count=" + tabs.TabPages.Count);
+        Check("tab5 text", tabs.TabPages[4].Text == "SQL数据导出 \u25BC", "text=" + tabs.TabPages[4].Text);
+        Check("tab6 text", tabs.TabPages[5].Text == "SQL数据导出（直连）", "text=" + tabs.TabPages[5].Text);
+        tabs.SelectedIndex = 4;
         Application.DoEvents();
 
         object page = typeof(MainForm).GetField("dbExportPage", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(f);
@@ -147,7 +147,7 @@ public class DbExportProbe
         Check("ini roundtrip", u == "plainuser", "u=" + u);
 
         // ---- 第 7 页（直连）：共用同一个 config.ini，保存时不丢第 6 页的键 ----
-        tabs.SelectedIndex = 6;
+        tabs.SelectedIndex = 5;
         Application.DoEvents();
         object pageD = typeof(MainForm).GetField("dbExportDirectPage", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(f);
         Type td = pageD.GetType();
