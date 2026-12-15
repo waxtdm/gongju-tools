@@ -1,6 +1,6 @@
 {
-  "version": "v20",
-  "url": "https://github.com/waxtdm/gongju-tools/releases/download/v1.16.0/MultiTool.exe",
-  "sha256": "91a93a5c8e6005935239016e6e38c53d3b80a3db2eb2e6a6fd2be6799a0f45a9",
-  "notes": "正式版 v20：图片分切、图片合并并进「图片处理」主标签（内含分切/合并/底色变白三个子页，和 SQL 数据导出一样处理），主标签从 7 个变 6 个；新增「底色变白」：手机拍的照片底色有阴影、发灰，处理成纯白底，深色文字原样不动（亮度 >= 阈值 190 变纯白，<= 140 不动，中间按比例往白里推；阈值可改，越小底越白、太小会洗掉浅色字）。分切/合并逻辑没改。其余与 v19 一致。"
+  "version": "v21",
+  "url": "https://github.com/waxtdm/gongju-tools/releases/download/v1.17.0/MultiTool.exe",
+  "sha256": "ec66e982170b0d54d77c89b66b8b5aeb8d958c6f5369b479b0bd5f733e688694",
+  "notes": "正式版 v21：只修检查更新撞 GitHub 缓存——推完几分钟内点「检查更新」仍报旧版已是最新。改为先走 GitHub API 取 version.json（缓存只有 60 秒），失败再走 raw 兜底，两条都挂时间戳。其余与 v20 一致（图片处理含分切/合并/底色变白）。"
 }

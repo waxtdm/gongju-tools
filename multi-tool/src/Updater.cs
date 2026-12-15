@@ -17,6 +17,9 @@ namespace MultiTool
     static class Updater
     {
         public const string UpdateUrl = "https://raw.githubusercontent.com/waxtdm/gongju-tools/main/multi-tool/version.json";
+        // GitHub API 取同一文件：raw 的 CDN 缓存 5 分钟且时间戳参数绕不过去（2026-12-15 v20 实测，
+        // 推完几分钟内查更新仍报旧版）；API 这条缓存只有 60 秒，作主通道，raw 作兜底。
+        public const string UpdateApiUrl = "https://api.github.com/repos/waxtdm/gongju-tools/contents/multi-tool/version.json?ref=main";
 
         // 版本格式 v<主版本>[-test<序号>]：v11-test（序号缺省算 1）、v11-test2、v11（正式版，高于同主版本的任何 test）
         public static bool IsNewer(string remote, string local)
@@ -51,12 +54,14 @@ namespace MultiTool
             return true;
         }
 
-        // 拉 version.json：URL 后挂时间戳防 GitHub raw 缓存（Muse 工具 v21/v25 吃过这个亏）；
-        // 先走系统代理，再直连；15 秒超时。
+        // 拉 version.json：先走 GitHub API（缓存 60 秒），失败再走 raw；
+        // 两条都挂 Ticks 时间戳（和 Muse 工具同款，每次检查唯一）；
+        // 每条内部先走系统代理，再直连；15 秒超时。
         public static string FetchVersionJson()
         {
-            long unix = (long)DateTime.UtcNow.Subtract(new DateTime(1970, 1, 1)).TotalSeconds;
-            return FetchVersionJson(UpdateUrl + "?t=" + unix.ToString(CultureInfo.InvariantCulture));
+            string t = DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture);
+            try { return GetString(UpdateApiUrl + "&t=" + t, 15000, "application/vnd.github.raw+json"); }
+            catch { return FetchVersionJson(UpdateUrl + "?t=" + t); }
         }
 
         public static string FetchVersionJson(string url)
@@ -64,7 +69,9 @@ namespace MultiTool
             return GetString(url, 15000);
         }
 
-        static string GetString(string url, int timeoutMs)
+        static string GetString(string url, int timeoutMs) { return GetString(url, timeoutMs, null); }
+
+        static string GetString(string url, int timeoutMs, string accept)
         {
             Exception last = null;
             foreach (IWebProxy proxy in new IWebProxy[] { WebRequest.DefaultWebProxy, new WebProxy() })
@@ -76,6 +83,7 @@ namespace MultiTool
                     req.Timeout = timeoutMs;
                     req.ReadWriteTimeout = timeoutMs;
                     req.UserAgent = "MultiTool-Updater";
+                    if (accept != null) req.Accept = accept;
                     req.Proxy = proxy;
                     req.CachePolicy = new RequestCachePolicy(RequestCacheLevel.NoCacheNoStore);
                     req.Headers["Cache-Control"] = "no-cache";

@@ -31,6 +31,8 @@ public class UpdaterTest
         Check("v10 !> v11-test", !Updater.IsNewer("v10", "v11-test"), "");
         Check("same !> same", !Updater.IsNewer("v11-test4", "v11-test4"), "");
         Check("v10-test2 > v10-test", Updater.IsNewer("v10-test2", "v10-test"), "");
+        Check("v21 > v20", Updater.IsNewer("v21", "v20"), "");
+        Check("api url is github api contents", Updater.UpdateApiUrl.StartsWith("https://api.github.com/repos/waxtdm/gongju-tools/contents/multi-tool/version.json"), Updater.UpdateApiUrl);
         Check("v10 > v10-test2", Updater.IsNewer("v10", "v10-test2"), "");
 
         // JSON 取值（含转义与缺失键）
